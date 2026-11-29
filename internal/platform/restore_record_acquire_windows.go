@@ -1,0 +1,195 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
+)
+
+var errRestoreRecordRelease = errors.New("release restore record acquisition")
+
+// ClassifyRestoreRecords requires the caller to hold the storage instance
+// lock throughout acquisition and subsequent use of the classification.
+func ClassifyRestoreRecords(ctx context.Context, directory string) (restore.Decision, *restore.Plan, error) {
+	if _, err := coverDirectoryPrefixes(directory); err != nil {
+		return restore.Stop, nil, err
+	}
+	guard, err := HoldBackupDirectory(ctx, filepath.Join(directory, restore.ActiveDirectory))
+	if err != nil {
+		return restore.Stop, nil, err
+	}
+	parent := guard.handles[len(guard.handles)-1]
+	var records restoreRecordObservations
+	if err = verifyRestoreRecordParent(parent, directory); err == nil {
+		records, err = acquireRestoreRecords(ctx, parent, restoreRecordAcquisitionOps{
+			matchRestoreRecordChild, walkRestoreRecordDirectory, readRestoreRecordBody,
+			restoreRecordHandleIdentity, windows.CloseHandle,
+		})
+		if err == nil {
+			err = verifyRestoreRecordParent(parent, directory)
+		}
+	}
+	err = errors.Join(err, guard.Close(), ctx.Err())
+	if err != nil {
+		return restore.Stop, nil, err
+	}
+	decision, plan, err := restore.Classify(records.files[0], records.files[1], records.unpublished)
+	if err = errors.Join(err, ctx.Err()); err != nil {
+		return restore.Stop, nil, err
+	}
+	return decision, plan, nil
+}
+
+func verifyRestoreRecordParent(parent windows.Handle, directory string) error {
+	if err := checkBackupDirectory(parent); err != nil {
+		return err
+	}
+	path, err := backupHandlePath(parent)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(path, directory) {
+		return errRestoreRecordMismatch
+	}
+	return nil
+}
+
+type restoreRecordAcquisitionOps struct {
+	match    func(context.Context, windows.Handle, string) (windows.Handle, bool, error)
+	walk     func(context.Context, windows.Handle, func(restoreRecordDirectoryEntry)) error
+	read     func(context.Context, windows.Handle, string) ([]byte, error)
+	identify func(windows.Handle) (BackupWorkDirectoryIdentity, error)
+	close    func(windows.Handle) error
+}
+
+type restoreRecordObservations struct {
+	files       [2]restore.Observation
+	unpublished restore.ObservationState
+}
+
+type restoreRecordPass struct {
+	active      windows.Handle
+	files       [2]windows.Handle
+	unpublished bool
+}
+
+var restoreRecordNames = [...]string{restore.PlanName, restore.CompletionName}
+
+func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops restoreRecordAcquisitionOps) (result restoreRecordObservations, err error) {
+	var first, second restoreRecordPass
+	defer func() {
+		// Keep both directory references until all record handles are released.
+		for _, handle := range [...]windows.Handle{second.files[1], second.files[0], first.files[1], first.files[0], second.active, first.active} {
+			if handle != 0 {
+				if closeErr := ops.close(handle); closeErr != nil {
+					err = errors.Join(err, errRestoreRecordRelease, closeErr)
+				}
+			}
+		}
+		err = errors.Join(err, ctx.Err())
+		if err != nil {
+			result = restoreRecordObservations{}
+		}
+	}()
+	if err := first.observe(ctx, parent, ops); err != nil {
+		return result, err
+	}
+	for i, handle := range first.files {
+		if handle == 0 {
+			result.files[i].State = restore.Absent
+			continue
+		}
+		data, err := ops.read(ctx, handle, restoreRecordNames[i])
+		if err != nil {
+			return result, err
+		}
+		result.files[i] = restore.Observation{State: restore.Present, Bytes: data}
+	}
+	if err := second.observe(ctx, parent, ops); err != nil {
+		return result, err
+	}
+	if first.unpublished != second.unpublished {
+		return result, errRestoreRecordMismatch
+	}
+	for _, pair := range [...][2]windows.Handle{{first.active, second.active}, {first.files[0], second.files[0]}, {first.files[1], second.files[1]}} {
+		if err := compareRestoreRecordHandles(pair[0], pair[1], ops); err != nil {
+			return result, err
+		}
+	}
+	result.unpublished = restore.Absent
+	if first.unpublished {
+		result.unpublished = restore.Present
+	}
+	return result, nil
+}
+
+func (p *restoreRecordPass) observe(ctx context.Context, parent windows.Handle, ops restoreRecordAcquisitionOps) error {
+	var missing bool
+	var err error
+	p.active, missing, err = ops.match(ctx, parent, restore.ActiveDirectory)
+	if err != nil || missing {
+		return err
+	}
+	for i, name := range restoreRecordNames {
+		p.files[i], _, err = ops.match(ctx, p.active, name)
+		if err != nil {
+			return err
+		}
+	}
+	var entries [2]restoreRecordDirectoryEntry
+	var seen [2]int
+	if err := ops.walk(ctx, p.active, func(entry restoreRecordDirectoryEntry) {
+		for i, name := range restoreRecordNames {
+			if strings.EqualFold(entry.Name, name) {
+				entries[i] = entry
+				seen[i]++
+				return
+			}
+		}
+		p.unpublished = true
+	}); err != nil {
+		return err
+	}
+	for i, handle := range p.files {
+		if seen[i] == 0 && handle == 0 {
+			continue
+		}
+		if seen[i] != 1 || handle == 0 || !matchesRestoreRecordName(entries[i], restoreRecordNames[i]) {
+			return errRestoreRecordMismatch
+		}
+		id, err := ops.identify(handle)
+		if err != nil {
+			return err
+		}
+		if id.FileID != entries[i].FileID {
+			return errRestoreRecordMismatch
+		}
+	}
+	return nil
+}
+
+func compareRestoreRecordHandles(first, second windows.Handle, ops restoreRecordAcquisitionOps) error {
+	if first == 0 && second == 0 {
+		return nil
+	}
+	if first == 0 || second == 0 {
+		return errRestoreRecordMismatch
+	}
+	a, err := ops.identify(first)
+	if err != nil {
+		return err
+	}
+	b, err := ops.identify(second)
+	if err != nil {
+		return err
+	}
+	if a != b {
+		return fmt.Errorf("restore record changed: %w", errRestoreRecordMismatch)
+	}
+	return nil
+}
