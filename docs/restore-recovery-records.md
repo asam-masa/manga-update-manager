@@ -66,7 +66,9 @@ Issue #684。復元の切替と再起動時の中断判定に使う記録を定�
 
 ### 実装済みの判定と後続作業
 
-#699で、検証済みの候補ハンドルから同じディレクトリー内の固定名へ非上書きで改名するWindows部品を追加する。改名先は `plan.json` と `complete.json` に限定する。公開済み名との衝突では確定本文と候補本文の両方を保持する。候補の作成・同期、改名結果の照合と解放をまとめる公開処理は後続とする。[FILE_RENAME_INFORMATION](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+#701で、保持中の記録ディレクトリーにランダムな未公開名を新規作成する。同じハンドルで書込、同期、読戻し、物理IDの再確認を終えた候補を公開側へ引き継ぐ。作成後の失敗・取消では候補を残して解放を試みる。確定名への改名と公開結果の確認をまとめる処理は後続とする。
+
+#699で、検証済みの候補ハンドルから同じディレクトリー内の固定名へ非上書きで改名するWindows部品を追加した。改名先は `plan.json` と `complete.json` に限定する。公開済み名との衝突では確定本文と候補本文の両方を保持する。[FILE_RENAME_INFORMATION](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
 
 #697で、既存のストレージ排他を借りるWindowsの取得と分類を接続する。保持中の保存先・記録領域を起点に読取前後の観測を照合し、全ハンドルの解放を確認してから分類する。未公開候補、観測変化、取得や解放の失敗では保全停止とする。公開、現物照合、製品起動への接続は後続とする。
 
