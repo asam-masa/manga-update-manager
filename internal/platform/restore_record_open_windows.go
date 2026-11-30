@@ -12,14 +12,26 @@ import (
 // result transfers ownership of the child to the caller. A missing name is
 // one observation to reconcile with enumeration, not proof of absence.
 func openRestoreRecordChild(parent windows.Handle, name string) (child windows.Handle, missing bool, err error) {
-	var directory bool
+	directory, err := restoreRecordChildDirectory(name)
+	if err != nil {
+		return 0, false, err
+	}
+	return openHeldDirectoryChild(parent, name, directory)
+}
+
+func restoreRecordChildDirectory(name string) (bool, error) {
 	switch name {
 	case "restore-active":
-		directory = true
+		return true, nil
 	case "plan.json", "complete.json":
+		return false, nil
 	default:
-		return 0, false, fmt.Errorf("invalid restore record name %q", name)
+		return false, fmt.Errorf("invalid restore record name %q", name)
 	}
+}
+
+// openHeldDirectoryChild requires a validated single component.
+func openHeldDirectoryChild(parent windows.Handle, name string, directory bool) (windows.Handle, bool, error) {
 	if parent == 0 || parent == windows.InvalidHandle {
 		return 0, false, windows.ERROR_INVALID_HANDLE
 	}

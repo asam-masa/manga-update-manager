@@ -18,6 +18,16 @@ var errRestoreRecordMismatch = errors.New("restore record directory entry and op
 // On success the caller owns the returned handle, or gets a confirmed absence
 // for this pass. The caller still has to recheck the full record observation.
 func matchRestoreRecordChild(ctx context.Context, parent windows.Handle, name string) (windows.Handle, bool, error) {
+	directory, err := restoreRecordChildDirectory(name)
+	if err != nil {
+		return 0, false, err
+	}
+	return matchHeldDirectoryChild(ctx, parent, name, directory)
+}
+
+// matchHeldDirectoryChild requires a validated single component and exclusive
+// use of the held parent's enumeration cursor.
+func matchHeldDirectoryChild(ctx context.Context, parent windows.Handle, name string, directory bool) (windows.Handle, bool, error) {
 	var entry restoreRecordDirectoryEntry
 	matches := 0
 	err := walkRestoreRecordDirectory(ctx, parent, func(candidate restoreRecordDirectoryEntry) {
@@ -29,13 +39,13 @@ func matchRestoreRecordChild(ctx context.Context, parent windows.Handle, name st
 	if err != nil {
 		return 0, false, err
 	}
-	if matches > 1 || matches == 1 && !matchesRestoreRecordName(entry, name) {
+	if matches > 1 || matches == 1 && !matchesHeldDirectoryEntry(entry, name, directory) {
 		return 0, false, fmt.Errorf("%s: %w", name, errRestoreRecordMismatch)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
-	child, missing, err := openRestoreRecordChild(parent, name)
+	child, missing, err := openHeldDirectoryChild(parent, name, directory)
 	if err != nil {
 		return 0, false, err
 	}
@@ -60,8 +70,13 @@ func matchRestoreRecordChild(ctx context.Context, parent windows.Handle, name st
 }
 
 func matchesRestoreRecordName(entry restoreRecordDirectoryEntry, name string) bool {
-	directory := entry.Attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-	return entry.Name == name && directory == (name == "restore-active") &&
+	directory, err := restoreRecordChildDirectory(name)
+	return err == nil && matchesHeldDirectoryEntry(entry, name, directory)
+}
+
+func matchesHeldDirectoryEntry(entry restoreRecordDirectoryEntry, name string, directory bool) bool {
+	isDirectory := entry.Attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	return entry.Name == name && isDirectory == directory &&
 		entry.Attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
