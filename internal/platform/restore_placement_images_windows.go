@@ -14,7 +14,7 @@ import (
 // observeRestoreImagePlacement borrows the verified storage directory under
 // the storage lock and requires exclusive use of that handle's enumeration
 // cursor. The caller owns any wider observation and recheck.
-func observeRestoreImagePlacement(ctx context.Context, storage windows.Handle, plan *restore.Plan) (placement restore.CompletedPlacement, err error) {
+func observeRestoreImagePlacement(ctx context.Context, storage windows.Handle, plan *restore.Plan, allowStagedDatabase bool) (placement restore.CompletedPlacement, err error) {
 	if plan == nil || !validRestorePlacementID(plan.WorkspaceID) ||
 		!validRestorePlacementID(plan.NewDatabase.StagedID) || len(plan.NewImages) > backup.MaxImages {
 		return placement, errInvalidRestorePlacementID
@@ -72,7 +72,7 @@ func observeRestoreImagePlacement(ctx context.Context, storage windows.Handle, p
 	}
 	dbName := ".manga-update-restore-" + plan.NewDatabase.StagedID + ".partial"
 	if err := walkRestoreRecordDirectory(ctx, workspace, func(entry restoreRecordDirectoryEntry) {
-		if entry.Name != dbName {
+		if !allowStagedDatabase || entry.Name != dbName {
 			unexpected = true
 		}
 	}); err != nil || unexpected {
