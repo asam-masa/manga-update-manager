@@ -12,7 +12,7 @@ import (
 )
 
 func TestObserveRestoreImagePlacement(t *testing.T) {
-	for _, variant := range []string{"matching", "empty", "missing image", "late missing image", "extra image", "staged image", "missing workspace"} {
+	for _, variant := range []string{"matching", "empty", "missing image", "late missing image", "extra image", "staged image", "staged database rejected", "missing workspace"} {
 		t.Run(variant, func(t *testing.T) {
 			path := t.TempDir()
 			parent := openRestoreTestDirectory(t, path)
@@ -59,8 +59,10 @@ func TestObserveRestoreImagePlacement(t *testing.T) {
 				write(filepath.Join(covers, "unexpected.png"))
 			case "staged image":
 				write(filepath.Join(workspace, ".manga-update-restore-"+image.StagedID+".partial"))
+			case "staged database rejected":
+				write(filepath.Join(workspace, ".manga-update-restore-"+plan.NewDatabase.StagedID+".partial"))
 			}
-			got, err := observeRestoreImagePlacement(context.Background(), parent, plan)
+			got, err := observeRestoreImagePlacement(context.Background(), parent, plan, variant != "staged database rejected")
 			switch variant {
 			case "matching":
 				coversHandle := openRestoreTestDirectory(t, covers)
