@@ -46,12 +46,15 @@ func CheckRestoreCompletedCovers(decision restore.Decision, plan *restore.Plan, 
 	}
 	for _, image := range plan.NewImages {
 		record, exists := byID[image.ImageID]
-		if !exists || record.RelativePath != "covers/"+image.ImageID+".png" ||
-			record.State != "ready" || record.Info == nil ||
-			fmt.Sprintf("%016x", record.Info.VolumeSerial) != image.Identity.VolumeSerial ||
-			hex.EncodeToString(record.Info.FileID[:]) != image.Identity.FileID {
+		if !exists || record.Info == nil || !matchesCompletedCover(image, record.ID, record.RelativePath, record.State,
+			fmt.Sprintf("%016x", record.Info.VolumeSerial), hex.EncodeToString(record.Info.FileID[:])) {
 			return fmt.Errorf("included image %q: %w", image.ImageID, ErrRestoreCompletedCovers)
 		}
 	}
 	return nil
+}
+
+func matchesCompletedCover(image restore.StagedImage, id, path, state, volume, fileID string) bool {
+	return id == image.ImageID && path == "covers/"+image.ImageID+".png" && state == "ready" &&
+		volume == image.Identity.VolumeSerial && fileID == image.Identity.FileID
 }
