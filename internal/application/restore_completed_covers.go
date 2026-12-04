@@ -1,6 +1,8 @@
 package application
 
 import (
+	"context"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +12,23 @@ import (
 )
 
 var ErrRestoreCompletedCovers = errors.New("restored database image records do not match completed placement")
+
+// ReadAndCheckRestoreCompletedCovers borrows the caller's verified read-only
+// transaction. Its success does not cover transaction or connection release.
+func ReadAndCheckRestoreCompletedCovers(ctx context.Context, tx *sql.Tx, decision restore.Decision, plan *restore.Plan) error {
+	if decision != restore.CompleteCandidate || plan == nil {
+		return ErrRestoreCompletedCovers
+	}
+	ids := make([]string, len(plan.NewImages))
+	for i, image := range plan.NewImages {
+		ids[i] = image.ImageID
+	}
+	records, err := storage.ReadRestoreCoverRecords(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	return errors.Join(CheckRestoreCompletedCovers(decision, plan, records), ctx.Err())
+}
 
 // CheckRestoreCompletedCovers checks included images against the management
 // records read from the restored database. The caller supplies a classified
