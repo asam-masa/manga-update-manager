@@ -37,18 +37,7 @@ func TestProbeCompletedRestoreSQL(t *testing.T) {
 			if err := errors.Join(createErr, db.Close()); err != nil {
 				t.Fatal(err)
 			}
-			file, err := os.Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var id platform.BackupWorkDirectoryIdentity
-			idErr := windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id)))
-			if err := errors.Join(idErr, file.Close()); err != nil {
-				t.Fatal(err)
-			}
-			plan := &restore.Plan{NewDatabase: restore.StagedFile{Identity: restore.FileIdentity{
-				VolumeSerial: fmt.Sprintf("%016x", id.VolumeSerial), FileID: fmt.Sprintf("%x", id.FileID[:]),
-			}}}
+			plan := &restore.Plan{NewDatabase: restore.StagedFile{Identity: completedSQLTestIdentity(t, path)}}
 			ops := preparedRestoreSQLOps()
 			journalCreated := false
 			if mode == "journal before" {
@@ -96,6 +85,20 @@ func TestProbeCompletedRestoreSQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func completedSQLTestIdentity(t *testing.T, path string) restore.FileIdentity {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id platform.BackupWorkDirectoryIdentity
+	idErr := windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id)))
+	if err := errors.Join(idErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return restore.FileIdentity{VolumeSerial: fmt.Sprintf("%016x", id.VolumeSerial), FileID: fmt.Sprintf("%x", id.FileID[:])}
 }
 
 func canonicalCompletedSQLTestDirectory(t *testing.T) string {
