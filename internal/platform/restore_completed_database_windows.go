@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
@@ -16,10 +17,13 @@ import (
 // retains the storage lock and parent until it finishes using and closing
 // this owner. Close must wait for every borrower to finish.
 type HeldCompletedRestoreDatabase struct {
-	file *os.File
-	size int64
-	once sync.Once
-	err  error
+	file      *os.File
+	size      int64
+	once      sync.Once
+	err       error
+	parents   *BackupDirectoryGuard
+	directory string
+	closed    bool
 }
 
 type completedRestoreDatabaseReader struct{ file *os.File }
@@ -35,11 +39,49 @@ func (d *HeldCompletedRestoreDatabase) ReaderAt() (io.ReaderAt, int64) {
 
 func (d *HeldCompletedRestoreDatabase) Close() error {
 	d.once.Do(func() {
+		d.closed = true
 		if err := d.file.Close(); err != nil {
 			d.err = errors.Join(errRestoreRecordRelease, err)
 		}
+		if d.parents != nil {
+			d.err = errors.Join(d.err, d.parents.Close())
+		}
 	})
 	return d.err
+}
+
+// HoldCompletedRestoreDatabase retains the database and its parents. The
+// caller must own the storage lock and serialize use, checks and Close.
+func HoldCompletedRestoreDatabase(ctx context.Context, directory string, decision restore.Decision, plan *restore.Plan) (*HeldCompletedRestoreDatabase, error) {
+	if _, err := coverDirectoryPrefixes(directory); err != nil {
+		return nil, err
+	}
+	parents, err := HoldBackupDirectory(ctx, filepath.Join(directory, restore.ActiveDirectory))
+	if err != nil {
+		return nil, err
+	}
+	parent := parents.handles[len(parents.handles)-1]
+	if err := verifyRestoreRecordParent(parent, directory); err != nil {
+		return nil, errors.Join(err, parents.Close())
+	}
+	owner, err := holdCompletedRestoreDatabase(ctx, parent, decision, plan)
+	if err != nil {
+		return nil, errors.Join(err, parents.Close())
+	}
+	owner.parents, owner.directory = parents, directory
+	return owner, nil
+}
+
+// CheckStandalone verifies the held DB and its parent before or after SQL use.
+func (d *HeldCompletedRestoreDatabase) CheckStandalone(ctx context.Context) error {
+	if d.closed || d.parents == nil {
+		return os.ErrClosed
+	}
+	parent := d.parents.handles[len(d.parents.handles)-1]
+	if err := verifyRestoreRecordParent(parent, d.directory); err != nil {
+		return err
+	}
+	return checkCompletedRestoreDatabaseStandalone(ctx, parent, d)
 }
 
 // holdCompletedRestoreDatabase borrows a verified storage directory and
