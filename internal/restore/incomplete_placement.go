@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var ErrIncompletePlacement = errors.New("original restore data could not be located")
+var ErrIncompletePlacement = errors.New("incomplete restore placement could not be confirmed")
 
 type OriginalLocation uint8
 
@@ -30,6 +30,38 @@ type IncompletePlacement struct {
 
 type OriginalRestorePlacement struct {
 	Database, Covers OriginalPlacement
+}
+
+type NewDatabaseLocation uint8
+
+const (
+	NewDatabaseLive NewDatabaseLocation = iota + 1
+	NewDatabaseStaged
+)
+
+// LocateIncompleteRestoreNewDatabase requires a plan returned by Classify.
+// The normal database observation is shared with the original placement check.
+// The result does not authorize a move or confirm the database contents.
+func LocateIncompleteRestoreNewDatabase(decision Decision, plan *Plan, originals IncompletePlacement, staged PlacementObservation) (NewDatabaseLocation, error) {
+	old, err := LocateIncompleteRestoreOriginals(decision, plan, originals)
+	if err != nil {
+		return 0, err
+	}
+	if !usableOriginalObservation(staged, PlacementFile) {
+		return 0, fmt.Errorf("staged database: %w", errors.Join(ErrIncompletePlacement, staged.Err))
+	}
+	// The original placement check accepts an occupied normal DB location
+	// only when its physical identity matches the recorded new DB.
+	if old.Database.LiveOccupied && staged.State == Absent {
+		return NewDatabaseLive, nil
+	}
+	if !old.Database.LiveOccupied && staged.State == Present && staged.Identity == plan.NewDatabase.Identity {
+		if old.Covers.LiveOccupied && originals.LiveCovers.Identity == staged.Identity {
+			return 0, fmt.Errorf("live covers shares staged database identity: %w", ErrIncompletePlacement)
+		}
+		return NewDatabaseStaged, nil
+	}
+	return 0, fmt.Errorf("new database: %w", ErrIncompletePlacement)
 }
 
 // LocateIncompleteRestoreOriginals requires a plan returned by Classify.
