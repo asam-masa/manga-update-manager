@@ -11,6 +11,88 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 )
 
+func TestLocateIncompleteRestoreNewDatabaseWindows(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	parent := openRestoreTestDirectory(t, dir)
+	plan := &restore.Plan{
+		RestoreID: strings.Repeat("1", 32), WorkspaceID: strings.Repeat("2", 32),
+		NewDatabase: restore.StagedFile{StagedID: strings.Repeat("3", 32)},
+	}
+	live := filepath.Join(dir, "manga.sqlite")
+	workspace := filepath.Join(dir, ".manga-update-backup-db-"+plan.WorkspaceID)
+	stagedName := ".manga-update-restore-" + plan.NewDatabase.StagedID + ".partial"
+	staged := filepath.Join(workspace, stagedName)
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want restore.NewDatabaseLocation) {
+		t.Helper()
+		got, err := locateIncompleteRestoreNewDatabase(ctx, parent, restore.IncompleteCandidate, plan)
+		if got != want || want == 0 && !errors.Is(err, restore.ErrIncompletePlacement) || want != 0 && err != nil {
+			t.Fatalf("got=%v err=%v want=%v", got, err, want)
+		}
+	}
+	write(live)
+	old := observeRestorePlacement(ctx, parent, "manga.sqlite", restore.PlacementFile)
+	if old.State != restore.Present {
+		t.Fatalf("old database observation: %+v", old)
+	}
+	plan.OldDatabase = old.Identity
+	check(0)
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(staged)
+	t.Run("observe fixture database identity", func(t *testing.T) {
+		stagedParent := openRestoreTestDirectory(t, workspace)
+		newDB := observeRestorePlacement(ctx, stagedParent, stagedName, restore.PlacementFile)
+		if newDB.State != restore.Present {
+			t.Fatalf("new database observation: %+v", newDB)
+		}
+		plan.NewDatabase.Identity = newDB.Identity
+	})
+	check(restore.NewDatabaseStaged)
+
+	retired := filepath.Join(dir, "restore-retired", plan.RestoreID)
+	if err := os.MkdirAll(retired, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(live, filepath.Join(retired, "manga.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	check(restore.NewDatabaseStaged)
+	if err := os.Link(staged, live); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := os.Remove(staged); err != nil {
+		t.Fatal(err)
+	}
+	check(restore.NewDatabaseLive)
+	if err := os.Remove(workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(staged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	got, err := locateIncompleteRestoreNewDatabase(cancelled, parent, restore.IncompleteCandidate, plan)
+	if got != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled observation got=%v err=%v", got, err)
+	}
+}
+
 func TestLocateIncompleteRestoreOriginalsWindows(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
