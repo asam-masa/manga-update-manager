@@ -27,10 +27,17 @@ func locateIncompleteRestoreOriginals(ctx context.Context, storage windows.Handl
 	}()
 
 	retired := storage
+	var missingParent windows.Handle
+	var missingName string
 	for _, name := range [...]string{"restore-retired", plan.RestoreID} {
 		handle, missing, err := matchHeldDirectoryChild(ctx, retired, name, true)
-		if err != nil || missing {
+		if err != nil {
 			return result, fmt.Errorf("hold restore retirement directory %q: %w", name, errors.Join(restore.ErrIncompletePlacement, err))
+		}
+		if missing {
+			missingParent, missingName = retired, name
+			retired = 0
+			break
 		}
 		held = append(held, handle)
 		retired = handle
@@ -47,9 +54,22 @@ func locateIncompleteRestoreOriginals(ctx context.Context, storage windows.Handl
 		{storage, "covers", restore.PlacementDirectory, &observations.LiveCovers},
 		{retired, "covers", restore.PlacementDirectory, &observations.RetiredCovers},
 	} {
+		if missingName != "" && item.parent == retired {
+			*item.out = restore.PlacementObservation{State: restore.Absent}
+			continue
+		}
 		*item.out = observeRestorePlacement(ctx, item.parent, item.name, item.kind)
 		if item.out.Err != nil {
 			return result, fmt.Errorf("observe restore original %q: %w", item.name, errors.Join(restore.ErrIncompletePlacement, item.out.Err))
+		}
+	}
+	if missingName != "" {
+		handle, missing, err := matchHeldDirectoryChild(ctx, missingParent, missingName, true)
+		if err == nil && !missing {
+			held = append(held, handle)
+		}
+		if err != nil || !missing {
+			return result, fmt.Errorf("recheck absent restore retirement directory %q: %w", missingName, errors.Join(restore.ErrIncompletePlacement, err))
 		}
 	}
 	return restore.LocateIncompleteRestoreOriginals(decision, plan, observations)

@@ -42,9 +42,29 @@ func TestLocateIncompleteRestoreOriginalsWindows(t *testing.T) {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
 	}
+	check(restore.OriginalLive, restore.OriginalLive, false)
+	retirementRoot := filepath.Join(dir, "restore-retired")
+	if err := os.Mkdir(retirementRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(restore.OriginalLive, restore.OriginalLive, false)
+	retired := filepath.Join(retirementRoot, plan.RestoreID)
+	if err := os.WriteFile(retired, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	check(0, 0, true)
-	retired := filepath.Join(dir, "restore-retired", plan.RestoreID)
-	if err := os.MkdirAll(retired, 0700); err != nil {
+	if err := os.Remove(retired); err != nil {
+		t.Fatal(err)
+	}
+	movedAside := filepath.Join(dir, "fixture-db")
+	if err := os.Rename(database, movedAside); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 0, true)
+	if err := os.Rename(movedAside, database); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(retired, 0700); err != nil {
 		t.Fatal(err)
 	}
 	check(restore.OriginalLive, restore.OriginalLive, false)
