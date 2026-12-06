@@ -123,3 +123,47 @@ func TestMoveHeldRestoreFileToStage(t *testing.T) {
 		t.Fatalf("moved identity=%+v err=%v want=%+v", after, err, before)
 	}
 }
+
+func TestEvacuateRestoreFileConfirmsPlacement(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	storage := openRestoreTestDirectory(t, root)
+	workspaceID, stagedID := strings.Repeat("b", 32), strings.Repeat("a", 32)
+	workspaceName := ".manga-update-backup-db-" + workspaceID
+	workspace := filepath.Join(root, workspaceName)
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent, missing, err := matchHeldDirectoryChild(ctx, storage, workspaceName, true)
+	if err != nil || missing {
+		t.Fatalf("workspace missing=%v err=%v", missing, err)
+	}
+	expected, err := restoreRecordHandleIdentity(parent)
+	if err := errors.Join(err, closeRestorePlacementChild(parent)); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(root, "manga.sqlite")
+	if err := os.WriteFile(live, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := observeRestorePlacement(ctx, storage, "manga.sqlite", restore.PlacementFile)
+	if original.State != restore.Present {
+		t.Fatalf("original: %+v", original)
+	}
+	candidate := restoreEvacuation{kind: evacuateRestoreDatabase, staged: restore.StagedFile{StagedID: stagedID, Identity: original.Identity}}
+	result, err := evacuateRestoreFile(ctx, storage, storage, workspaceID, expected, candidate)
+	if err != nil || !result.attempted || !result.confirmed {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	conflicting := candidate
+	conflicting.staged.Identity.FileID = strings.Repeat("0", 32)
+	if err := confirmRestoreEvacuation(ctx, storage, storage, workspaceID, expected, conflicting); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("wrong file identity was not refused: %v", err)
+	}
+	if err := os.WriteFile(live, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmRestoreEvacuation(ctx, storage, storage, workspaceID, expected, candidate); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("reappeared original name was not refused: %v", err)
+	}
+}
