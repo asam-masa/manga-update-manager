@@ -93,6 +93,9 @@ func TestMoveHeldRestoreFileToStage(t *testing.T) {
 	stagedID := strings.Repeat("a", 32)
 	destination := filepath.Join(workspace, ".manga-update-restore-"+stagedID+".partial")
 	write(destination, "already here")
+	if attempted, err := attemptRestoreEvacuation(ctx, storage, source, workspaceID, expected, stagedID); attempted || !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("expected refusal before rename, attempted=%v err=%v", attempted, err)
+	}
 	if err := moveHeldRestoreFileToStage(source, parent, stagedID); !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
 		t.Fatalf("expected name collision, got %v", err)
 	}
@@ -105,8 +108,11 @@ func TestMoveHeldRestoreFileToStage(t *testing.T) {
 	if err := os.Remove(destination); err != nil {
 		t.Fatal(err)
 	}
-	if err := moveHeldRestoreFileToStage(source, parent, stagedID); err != nil {
-		t.Fatal(err)
+	if attempted, err := attemptRestoreEvacuation(cancelled, storage, source, workspaceID, expected, stagedID); attempted || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation before rename, attempted=%v err=%v", attempted, err)
+	}
+	if attempted, err := attemptRestoreEvacuation(ctx, storage, source, workspaceID, expected, stagedID); !attempted || err != nil {
+		t.Fatalf("expected rename, attempted=%v err=%v", attempted, err)
 	}
 	if _, err := os.Stat(sourcePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("source still visible: %v", err)

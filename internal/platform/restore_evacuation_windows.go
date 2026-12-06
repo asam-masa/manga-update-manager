@@ -78,6 +78,50 @@ func holdRestoreEvacuationWorkspace(ctx context.Context, storage windows.Handle,
 	return workspace, nil
 }
 
+// attemptRestoreEvacuation borrows the verified source, storage and its
+// enumeration cursor under the storage lock. If attempted is true, the caller
+// must reconcile placement even when err is non-nil. The caller owns source.
+func attemptRestoreEvacuation(ctx context.Context, storage, source windows.Handle, workspaceID string, expected BackupWorkDirectoryIdentity, stagedID string) (attempted bool, err error) {
+	if !validRestorePlacementID(stagedID) {
+		return false, errInvalidRestorePlacementID
+	}
+	workspace, err := holdRestoreEvacuationWorkspace(ctx, storage, workspaceID, expected)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, closeRestorePlacementChild(workspace), ctx.Err()) }()
+	if err := confirmRestoreEvacuationDestinationAbsent(ctx, storage, workspaceID, expected, stagedID); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, moveHeldRestoreFileToStage(source, workspace, stagedID)
+}
+
+// confirmRestoreEvacuationDestinationAbsent uses a separate enumeration
+// handle, closed before the write-side rename. The move workspace stays held.
+func confirmRestoreEvacuationDestinationAbsent(ctx context.Context, storage windows.Handle, workspaceID string, expected BackupWorkDirectoryIdentity, stagedID string) (err error) {
+	listing, missing, err := matchHeldDirectoryChild(ctx, storage, ".manga-update-backup-db-"+workspaceID, true)
+	if err != nil || missing {
+		return fmt.Errorf("open workspace for destination check: %w", errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	defer func() { err = errors.Join(err, closeRestorePlacementChild(listing)) }()
+	id, err := restoreRecordHandleIdentity(listing)
+	if err != nil || id != expected {
+		return fmt.Errorf("confirm destination workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	name := ".manga-update-restore-" + stagedID + ".partial"
+	child, missing, err := matchHeldDirectoryChild(ctx, listing, name, false)
+	if err != nil {
+		return fmt.Errorf("check restore move destination: %w", errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	if !missing {
+		return fmt.Errorf("restore move destination occupied: %w", errors.Join(restore.ErrIncompletePlacement, closeRestorePlacementChild(child)))
+	}
+	return nil
+}
+
 // nextRestoreEvacuation takes the plan used for a successful placement check.
 // The caller must recheck placement after each operation. A candidate does
 // not authorize a move, even if the observed destination was absent.
