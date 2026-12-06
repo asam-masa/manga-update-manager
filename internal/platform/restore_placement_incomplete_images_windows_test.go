@@ -113,4 +113,22 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	}
 	write(filepath.Join(covers, "unexpected"))
 	check(0, nil)
+	if err := os.Remove(filepath.Join(covers, "unexpected")); err != nil {
+		t.Fatal(err)
+	}
+	checkEvacuated := func() {
+		t.Helper()
+		got, err := evacuateRestoreSet(ctx, storage, restore.IncompleteCandidate, plan)
+		if err != nil || got.database != restore.NewDatabaseStaged ||
+			got.images[first.ImageID] != restore.NewImageStaged || got.images[second.ImageID] != restore.NewImageStaged ||
+			got.originals.Database.Location != restore.OriginalRetired || got.originals.Covers.Location != restore.OriginalRetired {
+			t.Fatalf("evacuation result=%+v err=%v", got, err)
+		}
+	}
+	checkEvacuated()
+	if err := os.Rename(filepath.Join(workspace, stagedName(second.StagedID)), filepath.Join(covers, second.ImageID+".png")); err != nil {
+		t.Fatal(err)
+	}
+	checkEvacuated()
+	checkEvacuated() // The already staged state needs no further moves.
 }
