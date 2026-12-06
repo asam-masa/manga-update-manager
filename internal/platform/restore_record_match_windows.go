@@ -28,6 +28,11 @@ func matchRestoreRecordChild(ctx context.Context, parent windows.Handle, name st
 // matchHeldDirectoryChild requires a validated single component and exclusive
 // use of the held parent's enumeration cursor.
 func matchHeldDirectoryChild(ctx context.Context, parent windows.Handle, name string, directory bool) (windows.Handle, bool, error) {
+	return matchHeldDirectoryChildWithAccess(ctx, parent, name, directory,
+		windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ)
+}
+
+func matchHeldDirectoryChildWithAccess(ctx context.Context, parent windows.Handle, name string, directory bool, access, share uint32) (windows.Handle, bool, error) {
 	var entry restoreRecordDirectoryEntry
 	matches := 0
 	err := walkRestoreRecordDirectory(ctx, parent, func(candidate restoreRecordDirectoryEntry) {
@@ -45,7 +50,7 @@ func matchHeldDirectoryChild(ctx context.Context, parent windows.Handle, name st
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
-	child, missing, err := openHeldDirectoryChild(parent, name, directory)
+	child, missing, err := openHeldDirectoryChildWithAccess(parent, name, directory, access, share)
 	if err != nil {
 		return 0, false, err
 	}

@@ -1,9 +1,12 @@
 package platform
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
 )
 
 type restoreEvacuationKind uint8
@@ -19,6 +22,37 @@ type restoreEvacuation struct {
 	kind    restoreEvacuationKind
 	imageID string
 	staged  restore.StagedFile
+}
+
+// holdRestoreEvacuationSource borrows the verified storage root for a DB,
+// or the verified live covers directory for an image. The caller holds the
+// storage lock and owns the parent's enumeration cursor and returned file.
+func holdRestoreEvacuationSource(ctx context.Context, parent windows.Handle, candidate restoreEvacuation) (windows.Handle, error) {
+	var name string
+	switch candidate.kind {
+	case evacuateRestoreDatabase:
+		name = "manga.sqlite"
+	case evacuateRestoreImage:
+		if !validRestorePlacementID(candidate.imageID) {
+			return 0, errInvalidRestorePlacementID
+		}
+		name = candidate.imageID + ".png"
+	default:
+		return 0, restore.ErrIncompletePlacement
+	}
+	source, missing, err := matchHeldDirectoryChildWithAccess(ctx, parent, name, false,
+		windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, 0)
+	if err != nil || missing {
+		return 0, fmt.Errorf("hold restore move source %q: %w", name, errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	id, err := restoreRecordHandleIdentity(source)
+	if imagePlacementIdentity(id.VolumeSerial, id.FileID) != candidate.staged.Identity {
+		err = errors.Join(err, restore.ErrIncompletePlacement)
+	}
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		return 0, fmt.Errorf("confirm restore move source %q: %w", name, errors.Join(err, closeRestorePlacementChild(source)))
+	}
+	return source, nil
 }
 
 // nextRestoreEvacuation takes the plan used for a successful placement check.

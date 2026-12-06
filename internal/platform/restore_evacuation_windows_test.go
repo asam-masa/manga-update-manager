@@ -1,12 +1,77 @@
 package platform
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
 )
+
+func TestHoldRestoreEvacuationSource(t *testing.T) {
+	for _, kind := range []restoreEvacuationKind{evacuateRestoreDatabase, evacuateRestoreImage} {
+		name := "manga.sqlite"
+		candidate := restoreEvacuation{kind: kind}
+		if kind == evacuateRestoreImage {
+			candidate.imageID = strings.Repeat("a", 32)
+			name = candidate.imageID + ".png"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			parent := openRestoreTestDirectory(t, dir)
+			path := filepath.Join(dir, name)
+			refuse := func(ctx context.Context, cause error) {
+				t.Helper()
+				handle, err := holdRestoreEvacuationSource(ctx, parent, candidate)
+				if handle != 0 {
+					if closeErr := windows.CloseHandle(handle); closeErr != nil {
+						t.Error(closeErr)
+					}
+				}
+				if handle != 0 || !errors.Is(err, cause) {
+					t.Fatalf("handle=%v err=%v, expected %v", handle, err, cause)
+				}
+			}
+			refuse(ctx, restore.ErrIncompletePlacement)
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			refuse(ctx, restore.ErrIncompletePlacement)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			refuse(ctx, restore.ErrIncompletePlacement)
+			observed := observeRestorePlacement(ctx, parent, name, restore.PlacementFile)
+			if observed.State != restore.Present {
+				t.Fatalf("source did not reopen after mismatch: %+v", observed)
+			}
+			candidate.staged.Identity = observed.Identity
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			refuse(cancelled, context.Canceled)
+			handle, err := holdRestoreEvacuationSource(ctx, parent, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := windows.CloseHandle(handle); err != nil {
+					t.Error(err)
+				}
+			}()
+			if got := observeRestorePlacement(ctx, parent, name, restore.PlacementFile); !errors.Is(got.Err, windows.STATUS_SHARING_VIOLATION) {
+				t.Fatalf("expected exclusive source handle, got %+v", got)
+			}
+		})
+	}
+}
 
 func TestNextRestoreEvacuation(t *testing.T) {
 	identity := func(digit string) restore.FileIdentity {
