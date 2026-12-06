@@ -28,17 +28,9 @@ type restoreEvacuation struct {
 // or the verified live covers directory for an image. The caller holds the
 // storage lock and owns the parent's enumeration cursor and returned file.
 func holdRestoreEvacuationSource(ctx context.Context, parent windows.Handle, candidate restoreEvacuation) (windows.Handle, error) {
-	var name string
-	switch candidate.kind {
-	case evacuateRestoreDatabase:
-		name = "manga.sqlite"
-	case evacuateRestoreImage:
-		if !validRestorePlacementID(candidate.imageID) {
-			return 0, errInvalidRestorePlacementID
-		}
-		name = candidate.imageID + ".png"
-	default:
-		return 0, restore.ErrIncompletePlacement
+	name, err := candidate.sourceName()
+	if err != nil {
+		return 0, err
 	}
 	source, missing, err := matchHeldDirectoryChildWithAccess(ctx, parent, name, false,
 		windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, 0)
@@ -53,6 +45,20 @@ func holdRestoreEvacuationSource(ctx context.Context, parent windows.Handle, can
 		return 0, fmt.Errorf("confirm restore move source %q: %w", name, errors.Join(err, closeRestorePlacementChild(source)))
 	}
 	return source, nil
+}
+
+func (candidate restoreEvacuation) sourceName() (string, error) {
+	switch candidate.kind {
+	case evacuateRestoreDatabase:
+		return "manga.sqlite", nil
+	case evacuateRestoreImage:
+		if !validRestorePlacementID(candidate.imageID) {
+			return "", errInvalidRestorePlacementID
+		}
+		return candidate.imageID + ".png", nil
+	default:
+		return "", restore.ErrIncompletePlacement
+	}
 }
 
 // holdRestoreEvacuationWorkspace borrows the verified storage directory and
