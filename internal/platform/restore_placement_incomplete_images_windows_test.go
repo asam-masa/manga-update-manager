@@ -1,0 +1,94 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
+)
+
+func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	storage := openRestoreTestDirectory(t, root)
+	id := func(digit string) string { return strings.Repeat(digit, 32) }
+	plan := &restore.Plan{
+		RestoreID: id("1"), WorkspaceID: id("2"), NewDatabase: restore.StagedFile{StagedID: id("3")},
+		NewImages: []restore.StagedImage{
+			{ImageID: id("4"), StagedFile: restore.StagedFile{StagedID: id("5")}},
+			{ImageID: id("6"), StagedFile: restore.StagedFile{StagedID: id("7")}},
+		},
+	}
+	workspace := filepath.Join(root, ".manga-update-backup-db-"+plan.WorkspaceID)
+	covers := filepath.Join(root, "covers")
+	mkdir := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity := func(parent windows.Handle, name string, kind restore.PlacementKind) restore.FileIdentity {
+		t.Helper()
+		got := observeRestorePlacement(ctx, parent, name, kind)
+		if got.State != restore.Present {
+			t.Fatalf("observe %s: %+v", name, got)
+		}
+		return got.Identity
+	}
+	stagedName := func(id string) string { return ".manga-update-restore-" + id + ".partial" }
+	write(filepath.Join(root, "manga.sqlite"))
+	mkdir(covers)
+	write(filepath.Join(covers, "legacy-content"))
+	mkdir(workspace)
+	plan.OldDatabase = identity(storage, "manga.sqlite", restore.PlacementFile)
+	oldCovers := identity(storage, "covers", restore.PlacementDirectory)
+	plan.OldCovers = &oldCovers
+	check := func(want map[string]restore.NewImageLocation) {
+		t.Helper()
+		got, err := locateIncompleteRestoreNewImages(ctx, storage, restore.IncompleteCandidate, plan)
+		if want == nil {
+			if got != nil || !errors.Is(err, restore.ErrIncompletePlacement) {
+				t.Fatalf("got=%v err=%v, expected refusal", got, err)
+			}
+		} else if !maps.Equal(got, want) || err != nil {
+			t.Fatalf("got=%v err=%v want=%v", got, err, want)
+		}
+	}
+	stagedParent := openRestoreTestDirectory(t, workspace)
+	write(filepath.Join(workspace, stagedName(plan.NewDatabase.StagedID)))
+	for i := range plan.NewImages {
+		image := &plan.NewImages[i]
+		name := stagedName(image.StagedID)
+		write(filepath.Join(workspace, name))
+		image.Identity = identity(stagedParent, name, restore.PlacementFile)
+	}
+	first, second := plan.NewImages[0], plan.NewImages[1]
+	check(map[string]restore.NewImageLocation{first.ImageID: restore.NewImageStaged, second.ImageID: restore.NewImageStaged})
+	retired := filepath.Join(root, "restore-retired", plan.RestoreID)
+	mkdir(retired)
+	if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "manga.sqlite"), filepath.Join(retired, "manga.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(covers)
+	if err := os.Rename(filepath.Join(workspace, stagedName(first.StagedID)), filepath.Join(covers, first.ImageID+".png")); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]restore.NewImageLocation{first.ImageID: restore.NewImageLive, second.ImageID: restore.NewImageStaged})
+	write(filepath.Join(covers, "unexpected"))
+	check(nil)
+}
