@@ -12,38 +12,44 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// locateIncompleteRestoreNewImages borrows the verified storage handle and
+type incompleteRestorePlacement struct {
+	originals restore.OriginalRestorePlacement
+	database  restore.NewDatabaseLocation
+	images    map[string]restore.NewImageLocation
+}
+
+// locateIncompleteRestorePlacement borrows the verified storage handle and
 // its enumeration cursor under the caller's storage lock.
-func locateIncompleteRestoreNewImages(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan) (result map[string]restore.NewImageLocation, err error) {
+func locateIncompleteRestorePlacement(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan) (result incompleteRestorePlacement, err error) {
 	if decision != restore.IncompleteCandidate || plan == nil || !validRestorePlacementID(plan.WorkspaceID) ||
 		!validRestorePlacementID(plan.NewDatabase.StagedID) || len(plan.NewImages) > backup.MaxImages {
-		return nil, restore.ErrIncompletePlacement
+		return incompleteRestorePlacement{}, restore.ErrIncompletePlacement
 	}
 	liveNames := make(map[string]string, len(plan.NewImages))
 	stagedNames := make(map[string]string, len(plan.NewImages))
 	for _, img := range plan.NewImages {
 		if !validRestorePlacementID(img.ImageID) || !validRestorePlacementID(img.StagedID) || img.StagedID == plan.NewDatabase.StagedID {
-			return nil, restore.ErrIncompletePlacement
+			return incompleteRestorePlacement{}, restore.ErrIncompletePlacement
 		}
 		liveNames[img.ImageID+".png"] = img.ImageID
 		stagedNames[".manga-update-restore-"+img.StagedID+".partial"] = img.StagedID
 	}
 	if len(liveNames) != len(plan.NewImages) || len(stagedNames) != len(plan.NewImages) {
-		return nil, restore.ErrIncompletePlacement
+		return incompleteRestorePlacement{}, restore.ErrIncompletePlacement
 	}
 
 	originals, err := observeIncompleteRestoreOriginals(ctx, storage, plan)
 	if err != nil {
-		return nil, err
+		return incompleteRestorePlacement{}, err
 	}
 	old, err := restore.LocateIncompleteRestoreOriginals(decision, plan, originals)
 	if err != nil {
-		return nil, err
+		return incompleteRestorePlacement{}, err
 	}
 	workspaceName := ".manga-update-backup-db-" + plan.WorkspaceID
 	workspace, missing, err := matchHeldDirectoryChild(ctx, storage, workspaceName, true)
 	if err != nil || missing {
-		return nil, fmt.Errorf("hold image workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
+		return incompleteRestorePlacement{}, fmt.Errorf("hold image workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
 	}
 	var covers windows.Handle
 	defer func() {
@@ -52,55 +58,68 @@ func locateIncompleteRestoreNewImages(ctx context.Context, storage windows.Handl
 		}
 		err = errors.Join(err, closeRestorePlacementChild(workspace), ctx.Err())
 		if err != nil {
-			result = nil
+			result = incompleteRestorePlacement{}
 		}
 	}()
 	workspaceID, err := restoreRecordHandleIdentity(workspace)
 	if err != nil {
-		return nil, err
+		return incompleteRestorePlacement{}, err
+	}
+	dbName := ".manga-update-restore-" + plan.NewDatabase.StagedID + ".partial"
+	stagedDB := observeRestorePlacement(ctx, workspace, dbName, restore.PlacementFile)
+	database, err := restore.LocateIncompleteRestoreNewDatabase(decision, plan, originals, stagedDB)
+	if err != nil {
+		return incompleteRestorePlacement{}, err
 	}
 	var images restore.IncompleteImagePlacement
 	if old.Covers.LiveOccupied {
 		covers, missing, err = matchHeldDirectoryChild(ctx, storage, "covers", true)
 		if err != nil || missing {
-			return nil, fmt.Errorf("hold live images: %w", errors.Join(restore.ErrIncompletePlacement, err))
+			return incompleteRestorePlacement{}, fmt.Errorf("hold live images: %w", errors.Join(restore.ErrIncompletePlacement, err))
 		}
 		id, err := restoreRecordHandleIdentity(covers)
 		if err != nil || imagePlacementIdentity(id.VolumeSerial, id.FileID) != originals.LiveCovers.Identity {
-			return nil, fmt.Errorf("live images directory changed: %w", errors.Join(restore.ErrIncompletePlacement, err))
+			return incompleteRestorePlacement{}, fmt.Errorf("live images directory changed: %w", errors.Join(restore.ErrIncompletePlacement, err))
 		}
 		images.LiveImages, err = observeIncompleteImageDirectory(ctx, covers, liveNames, "")
 		if err != nil {
-			return nil, err
+			return incompleteRestorePlacement{}, err
 		}
 	}
-	dbName := ".manga-update-restore-" + plan.NewDatabase.StagedID + ".partial"
 	images.StagedImages, err = observeIncompleteImageDirectory(ctx, workspace, stagedNames, dbName)
 	if err != nil {
-		return nil, err
+		return incompleteRestorePlacement{}, err
 	}
 	if covers != 0 {
 		liveAgain, err := observeIncompleteImageDirectory(ctx, covers, liveNames, "")
 		if err != nil || !maps.Equal(liveAgain, images.LiveImages) {
-			return nil, fmt.Errorf("live image placement changed during staging observation: %w", errors.Join(restore.ErrIncompletePlacement, err))
+			return incompleteRestorePlacement{}, fmt.Errorf("live image placement changed during staging observation: %w", errors.Join(restore.ErrIncompletePlacement, err))
 		}
+	}
+	stagedAgain := observeRestorePlacement(ctx, workspace, dbName, restore.PlacementFile)
+	if stagedAgain.Err != nil || stagedAgain != stagedDB {
+		return incompleteRestorePlacement{}, fmt.Errorf("staged database placement changed: %w", errors.Join(restore.ErrIncompletePlacement, stagedAgain.Err))
 	}
 	rechecked, err := observeIncompleteRestoreOriginals(ctx, storage, plan)
 	if err != nil || rechecked != originals {
-		return nil, fmt.Errorf("original placement changed: %w", errors.Join(restore.ErrIncompletePlacement, err))
+		return incompleteRestorePlacement{}, fmt.Errorf("original placement changed: %w", errors.Join(restore.ErrIncompletePlacement, err))
 	}
 	checkedWorkspace, missing, err := matchHeldDirectoryChild(ctx, storage, workspaceName, true)
 	if err != nil || missing {
-		return nil, fmt.Errorf("recheck image workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
+		return incompleteRestorePlacement{}, fmt.Errorf("recheck image workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
 	}
 	checkedID, err := restoreRecordHandleIdentity(checkedWorkspace)
 	if checkedID != workspaceID {
 		err = errors.Join(err, restore.ErrIncompletePlacement)
 	}
 	if err := errors.Join(err, closeRestorePlacementChild(checkedWorkspace)); err != nil {
-		return nil, fmt.Errorf("confirm image workspace identity: %w", err)
+		return incompleteRestorePlacement{}, fmt.Errorf("confirm image workspace identity: %w", err)
 	}
-	return restore.LocateIncompleteRestoreNewImages(decision, plan, originals, images)
+	locations, err := restore.LocateIncompleteRestoreNewImages(decision, plan, originals, images)
+	if err != nil {
+		return incompleteRestorePlacement{}, err
+	}
+	return incompleteRestorePlacement{originals: old, database: database, images: locations}, nil
 }
 
 func observeIncompleteImageDirectory(ctx context.Context, directory windows.Handle, names map[string]string, databaseName string) (map[string]restore.PlacementObservation, error) {

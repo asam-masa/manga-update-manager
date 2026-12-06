@@ -55,19 +55,23 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	plan.OldDatabase = identity(storage, "manga.sqlite", restore.PlacementFile)
 	oldCovers := identity(storage, "covers", restore.PlacementDirectory)
 	plan.OldCovers = &oldCovers
-	check := func(want map[string]restore.NewImageLocation) {
+	check := func(wantDB restore.NewDatabaseLocation, want map[string]restore.NewImageLocation) {
 		t.Helper()
-		got, err := locateIncompleteRestoreNewImages(ctx, storage, restore.IncompleteCandidate, plan)
+		got, err := locateIncompleteRestorePlacement(ctx, storage, restore.IncompleteCandidate, plan)
 		if want == nil {
-			if got != nil || !errors.Is(err, restore.ErrIncompletePlacement) {
+			if got.images != nil || got.database != 0 || got.originals != (restore.OriginalRestorePlacement{}) ||
+				!errors.Is(err, restore.ErrIncompletePlacement) {
 				t.Fatalf("got=%v err=%v, expected refusal", got, err)
 			}
-		} else if !maps.Equal(got, want) || err != nil {
+		} else if got.database != wantDB || !maps.Equal(got.images, want) || err != nil {
 			t.Fatalf("got=%v err=%v want=%v", got, err, want)
 		}
 	}
 	stagedParent := openRestoreTestDirectory(t, workspace)
-	write(filepath.Join(workspace, stagedName(plan.NewDatabase.StagedID)))
+	newDBName := stagedName(plan.NewDatabase.StagedID)
+	newDB := filepath.Join(workspace, newDBName)
+	write(newDB)
+	plan.NewDatabase.Identity = identity(stagedParent, newDBName, restore.PlacementFile)
 	for i := range plan.NewImages {
 		image := &plan.NewImages[i]
 		name := stagedName(image.StagedID)
@@ -75,7 +79,7 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 		image.Identity = identity(stagedParent, name, restore.PlacementFile)
 	}
 	first, second := plan.NewImages[0], plan.NewImages[1]
-	check(map[string]restore.NewImageLocation{first.ImageID: restore.NewImageStaged, second.ImageID: restore.NewImageStaged})
+	check(restore.NewDatabaseStaged, map[string]restore.NewImageLocation{first.ImageID: restore.NewImageStaged, second.ImageID: restore.NewImageStaged})
 	retired := filepath.Join(root, "restore-retired", plan.RestoreID)
 	mkdir(retired)
 	if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
@@ -88,7 +92,20 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	if err := os.Rename(filepath.Join(workspace, stagedName(first.StagedID)), filepath.Join(covers, first.ImageID+".png")); err != nil {
 		t.Fatal(err)
 	}
-	check(map[string]restore.NewImageLocation{first.ImageID: restore.NewImageLive, second.ImageID: restore.NewImageStaged})
+	partial := map[string]restore.NewImageLocation{first.ImageID: restore.NewImageLive, second.ImageID: restore.NewImageStaged}
+	check(restore.NewDatabaseStaged, partial)
+	if err := os.Rename(filepath.Join(workspace, stagedName(second.StagedID)), filepath.Join(covers, second.ImageID+".png")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(newDB, filepath.Join(root, "manga.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	check(restore.NewDatabaseLive, map[string]restore.NewImageLocation{first.ImageID: restore.NewImageLive, second.ImageID: restore.NewImageLive})
+	write(newDB)
+	check(0, nil)
+	if err := os.Remove(newDB); err != nil {
+		t.Fatal(err)
+	}
 	write(filepath.Join(covers, "unexpected"))
-	check(nil)
+	check(0, nil)
 }
