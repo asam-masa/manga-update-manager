@@ -1,18 +1,23 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"golang.org/x/sys/windows"
 )
 
 func TestMoveHeldRestoreFileToStage(t *testing.T) {
 	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
+	storage := openRestoreTestDirectory(t, root)
+	workspaceID := strings.Repeat("b", 32)
+	workspaceName := ".manga-update-backup-db-" + workspaceID
+	workspace := filepath.Join(root, workspaceName)
 	if err := os.Mkdir(workspace, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +38,44 @@ func TestMoveHeldRestoreFileToStage(t *testing.T) {
 		})
 		return handle
 	}
-	parent := open(workspace, windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	ctx := context.Background()
+	observed, missing, err := matchHeldDirectoryChild(ctx, storage, workspaceName, true)
+	if err != nil || missing {
+		t.Fatalf("observe workspace: missing=%v err=%v", missing, err)
+	}
+	expected, err := restoreRecordHandleIdentity(observed)
+	if err := errors.Join(err, closeRestorePlacementChild(observed)); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(ctx context.Context, id string, expected BackupWorkDirectoryIdentity, cause error) {
+		t.Helper()
+		handle, err := holdRestoreEvacuationWorkspace(ctx, storage, id, expected)
+		if handle != 0 {
+			if closeErr := closeRestorePlacementChild(handle); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}
+		if handle != 0 || !errors.Is(err, cause) {
+			t.Fatalf("handle=%v err=%v, want %v", handle, err, cause)
+		}
+	}
+	refuse(ctx, "../invalid", expected, restore.ErrIncompletePlacement)
+	refuse(ctx, strings.Repeat("c", 32), expected, restore.ErrIncompletePlacement)
+	mismatch := expected
+	mismatch.FileID[0] ^= 1
+	refuse(ctx, workspaceID, mismatch, restore.ErrIncompletePlacement)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	refuse(cancelled, workspaceID, expected, context.Canceled)
+	parent, err := holdRestoreEvacuationWorkspace(ctx, storage, workspaceID, expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := closeRestorePlacementChild(parent); err != nil {
+			t.Error(err)
+		}
+	}()
 	sourcePath := filepath.Join(root, "manga.sqlite")
 	write := func(path, content string) {
 		t.Helper()

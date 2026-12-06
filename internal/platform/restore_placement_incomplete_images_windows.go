@@ -16,6 +16,7 @@ type incompleteRestorePlacement struct {
 	originals restore.OriginalRestorePlacement
 	database  restore.NewDatabaseLocation
 	images    map[string]restore.NewImageLocation
+	workspace BackupWorkDirectoryIdentity
 }
 
 // locateIncompleteRestorePlacement borrows the verified storage handle and
@@ -119,7 +120,7 @@ func locateIncompleteRestorePlacement(ctx context.Context, storage windows.Handl
 	if err != nil {
 		return incompleteRestorePlacement{}, err
 	}
-	return incompleteRestorePlacement{originals: old, database: database, images: locations}, nil
+	return incompleteRestorePlacement{originals: old, database: database, images: locations, workspace: workspaceID}, nil
 }
 
 func observeIncompleteImageDirectory(ctx context.Context, directory windows.Handle, names map[string]string, databaseName string) (map[string]restore.PlacementObservation, error) {

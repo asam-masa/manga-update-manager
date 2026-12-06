@@ -55,6 +55,29 @@ func holdRestoreEvacuationSource(ctx context.Context, parent windows.Handle, can
 	return source, nil
 }
 
+// holdRestoreEvacuationWorkspace borrows the verified storage directory and
+// its enumeration cursor. expected comes from the successful placement check
+// for the same plan. The caller owns the returned directory handle.
+func holdRestoreEvacuationWorkspace(ctx context.Context, storage windows.Handle, workspaceID string, expected BackupWorkDirectoryIdentity) (windows.Handle, error) {
+	if !validRestorePlacementID(workspaceID) || expected == (BackupWorkDirectoryIdentity{}) {
+		return 0, restore.ErrIncompletePlacement
+	}
+	name := ".manga-update-backup-db-" + workspaceID
+	workspace, missing, err := matchHeldDirectoryChildWithAccess(ctx, storage, name, true,
+		windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil || missing {
+		return 0, fmt.Errorf("hold restore move workspace: %w", errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	id, err := restoreRecordHandleIdentity(workspace)
+	if id != expected {
+		err = errors.Join(err, restore.ErrIncompletePlacement)
+	}
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		return 0, fmt.Errorf("confirm restore move workspace: %w", errors.Join(err, closeRestorePlacementChild(workspace)))
+	}
+	return workspace, nil
+}
+
 // nextRestoreEvacuation takes the plan used for a successful placement check.
 // The caller must recheck placement after each operation. A candidate does
 // not authorize a move, even if the observed destination was absent.
