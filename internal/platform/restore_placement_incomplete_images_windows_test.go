@@ -55,19 +55,24 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	plan.OldDatabase = identity(storage, "manga.sqlite", restore.PlacementFile)
 	oldCovers := identity(storage, "covers", restore.PlacementDirectory)
 	plan.OldCovers = &oldCovers
+	stagedParent := openRestoreTestDirectory(t, workspace)
+	workspaceIdentity, err := restoreRecordHandleIdentity(stagedParent)
+	if err != nil {
+		t.Fatal(err)
+	}
 	check := func(wantDB restore.NewDatabaseLocation, want map[string]restore.NewImageLocation) {
 		t.Helper()
 		got, err := locateIncompleteRestorePlacement(ctx, storage, restore.IncompleteCandidate, plan)
 		if want == nil {
 			if got.images != nil || got.database != 0 || got.originals != (restore.OriginalRestorePlacement{}) ||
+				got.workspace != (BackupWorkDirectoryIdentity{}) ||
 				!errors.Is(err, restore.ErrIncompletePlacement) {
 				t.Fatalf("got=%v err=%v, expected refusal", got, err)
 			}
-		} else if got.database != wantDB || !maps.Equal(got.images, want) || err != nil {
+		} else if got.database != wantDB || !maps.Equal(got.images, want) || got.workspace != workspaceIdentity || err != nil {
 			t.Fatalf("got=%v err=%v want=%v", got, err, want)
 		}
 	}
-	stagedParent := openRestoreTestDirectory(t, workspace)
 	newDBName := stagedName(plan.NewDatabase.StagedID)
 	newDB := filepath.Join(workspace, newDBName)
 	write(newDB)
