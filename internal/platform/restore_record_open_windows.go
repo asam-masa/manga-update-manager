@@ -32,6 +32,11 @@ func restoreRecordChildDirectory(name string) (bool, error) {
 
 // openHeldDirectoryChild requires a validated single component.
 func openHeldDirectoryChild(parent windows.Handle, name string, directory bool) (windows.Handle, bool, error) {
+	return openHeldDirectoryChildWithAccess(parent, name, directory,
+		windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ)
+}
+
+func openHeldDirectoryChildWithAccess(parent windows.Handle, name string, directory bool, access, share uint32) (windows.Handle, bool, error) {
 	if parent == 0 || parent == windows.InvalidHandle {
 		return 0, false, windows.ERROR_INVALID_HANDLE
 	}
@@ -47,8 +52,8 @@ func openHeldDirectoryChild(parent windows.Handle, name string, directory bool) 
 	}
 	var ioStatus windows.IO_STATUS_BLOCK
 	var handle windows.Handle
-	err = windows.NtCreateFile(&handle, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
-		&attributes, &ioStatus, nil, 0, windows.FILE_SHARE_READ, windows.FILE_OPEN,
+	err = windows.NtCreateFile(&handle, access,
+		&attributes, &ioStatus, nil, 0, share, windows.FILE_OPEN,
 		windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
 	if err == windows.STATUS_OBJECT_NAME_NOT_FOUND {
 		return 0, true, nil
