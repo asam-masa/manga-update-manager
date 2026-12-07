@@ -32,11 +32,11 @@ func holdRestoreEvacuationSource(ctx context.Context, parent windows.Handle, can
 	if err != nil {
 		return 0, err
 	}
-	return holdRestoreMoveFile(ctx, parent, name, candidate.staged.Identity)
+	return holdRestoreMoveChild(ctx, parent, name, false, candidate.staged.Identity)
 }
 
-func holdRestoreMoveFile(ctx context.Context, parent windows.Handle, name string, expected restore.FileIdentity) (windows.Handle, error) {
-	source, missing, err := matchHeldDirectoryChildWithAccess(ctx, parent, name, false,
+func holdRestoreMoveChild(ctx context.Context, parent windows.Handle, name string, directory bool, expected restore.FileIdentity) (windows.Handle, error) {
+	source, missing, err := matchHeldDirectoryChildWithAccess(ctx, parent, name, directory,
 		windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, 0)
 	if err != nil || missing {
 		return 0, fmt.Errorf("hold restore move source %q: %w", name, errors.Join(restore.ErrIncompletePlacement, err))

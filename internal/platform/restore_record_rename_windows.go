@@ -17,7 +17,7 @@ func renameRestoreRecordNoReplace(candidate windows.Handle, name string) error {
 	default:
 		return fmt.Errorf("invalid restore record publication name %q", name)
 	}
-	return renameHeldRestoreFileNoReplace(candidate, 0, name)
+	return renameHeldRestoreObjectNoReplace(candidate, 0, name)
 }
 
 // moveHeldRestoreFileToStage borrows the verified source with DELETE access
@@ -31,12 +31,12 @@ func moveHeldRestoreFileToStage(source, workspace windows.Handle, stagedID strin
 	if !validRestorePlacementID(stagedID) {
 		return errInvalidRestorePlacementID
 	}
-	return renameHeldRestoreFileNoReplace(source, workspace, ".manga-update-restore-"+stagedID+".partial")
+	return renameHeldRestoreObjectNoReplace(source, workspace, ".manga-update-restore-"+stagedID+".partial")
 }
 
-// renameHeldRestoreFileNoReplace requires an already validated ASCII name:
-// a fixed record name, a fixed-format staged file name, or "manga.sqlite".
-func renameHeldRestoreFileNoReplace(source, destination windows.Handle, name string) error {
+// renameHeldRestoreObjectNoReplace requires an already validated ASCII name:
+// a fixed record name, a fixed-format staged file name, or a fixed live name ("manga.sqlite" or "covers").
+func renameHeldRestoreObjectNoReplace(source, destination windows.Handle, name string) error {
 	// FILE_RENAME_INFORMATION, with space for the largest allowed name and
 	// the trailing structure padding expected by the native call.
 	info := struct {
