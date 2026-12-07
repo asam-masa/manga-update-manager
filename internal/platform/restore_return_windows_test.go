@@ -1,11 +1,67 @@
 package platform
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
 )
+
+func TestHoldRetiredRestoreDatabase(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	storage := openRestoreTestDirectory(t, root)
+	restoreID := strings.Repeat("a", 32)
+	dir := filepath.Join(root, "restore-retired", restoreID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manga.sqlite"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var original restore.PlacementObservation
+	t.Run("read fixture identity", func(t *testing.T) {
+		parent := openRestoreTestDirectory(t, dir)
+		original = observeRestorePlacement(ctx, parent, "manga.sqlite", restore.PlacementFile)
+		if original.State != restore.Present {
+			t.Fatalf("fixture observation: %+v", original)
+		}
+	})
+	candidate := restoreReturnCandidate{kind: returnOriginalDatabase, identity: original.Identity}
+	wrong := candidate
+	wrong.identity.FileID = strings.Repeat("0", 32)
+	held, err := holdRetiredRestoreDatabase(ctx, storage, restoreID, wrong)
+	if held != nil || !errors.Is(err, restore.ErrIncompletePlacement) {
+		if held != nil {
+			_ = held.close()
+		}
+		t.Fatalf("wrong identity: held=%v err=%v", held, err)
+	}
+	renamed := dir + "-fixture"
+	if err := os.Rename(dir, renamed); err != nil {
+		t.Fatalf("retired directory must be released: %v", err)
+	}
+	if err := os.Rename(renamed, dir); err != nil {
+		t.Fatal(err)
+	}
+	held, err = holdRetiredRestoreDatabase(ctx, storage, restoreID, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := held.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if got := observeRestorePlacement(ctx, held.directory, "manga.sqlite", restore.PlacementFile); !errors.Is(got.Err, windows.STATUS_SHARING_VIOLATION) {
+		t.Fatalf("old DB is not held exclusively: %+v", got)
+	}
+}
 
 func TestNextRestoreReturn(t *testing.T) {
 	oldDB := restore.FileIdentity{FileID: "old database"}
