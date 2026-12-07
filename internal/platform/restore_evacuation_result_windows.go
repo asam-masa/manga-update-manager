@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type restoreEvacuationResult struct {
+type restoreFileMoveResult struct {
 	attempted bool
 	confirmed bool
 }
@@ -17,13 +17,13 @@ type restoreEvacuationResult struct {
 // evacuateRestoreFile borrows the verified storage and source parent under
 // the caller's storage lock, and owns the file acquired for this one attempt.
 // A confirmed placement does not clear any operation error or cancellation.
-func evacuateRestoreFile(ctx context.Context, storage, sourceParent windows.Handle, workspaceID string, expected BackupWorkDirectoryIdentity, candidate restoreEvacuation) (restoreEvacuationResult, error) {
+func evacuateRestoreFile(ctx context.Context, storage, sourceParent windows.Handle, workspaceID string, expected BackupWorkDirectoryIdentity, candidate restoreEvacuation) (restoreFileMoveResult, error) {
 	source, err := holdRestoreEvacuationSource(ctx, sourceParent, candidate)
 	if err != nil {
-		return restoreEvacuationResult{}, err
+		return restoreFileMoveResult{}, err
 	}
 	attempted, moveErr := attemptRestoreEvacuation(ctx, storage, source, workspaceID, expected, candidate.staged.StagedID)
-	result := restoreEvacuationResult{attempted: attempted}
+	result := restoreFileMoveResult{attempted: attempted}
 	closeErr := closeRestorePlacementChild(source)
 	if !attempted || closeErr != nil || errors.Is(moveErr, errRestoreRecordRelease) {
 		return result, errors.Join(moveErr, closeErr, ctx.Err())

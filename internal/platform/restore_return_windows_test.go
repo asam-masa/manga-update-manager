@@ -63,6 +63,71 @@ func TestHoldRetiredRestoreDatabase(t *testing.T) {
 	}
 }
 
+func TestRestoreOriginalDatabase(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	base := openRestoreTestDirectory(t, root)
+	restoreID := strings.Repeat("a", 32)
+	storagePath := filepath.Join(root, "storage")
+	retiredPath := filepath.Join(storagePath, "restore-retired", restoreID, "manga.sqlite")
+	if err := os.MkdirAll(filepath.Dir(retiredPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(retiredPath, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var original restore.PlacementObservation
+	t.Run("observe fixture", func(t *testing.T) {
+		retired := openRestoreTestDirectory(t, filepath.Dir(retiredPath))
+		original = observeRestorePlacement(ctx, retired, "manga.sqlite", restore.PlacementFile)
+		if original.State != restore.Present {
+			t.Fatalf("fixture observation: %+v", original)
+		}
+	})
+	storage, missing, err := matchHeldDirectoryChildWithAccess(ctx, base, "storage", true,
+		windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil || missing {
+		t.Fatalf("hold storage: missing=%v err=%v", missing, err)
+	}
+	defer func() {
+		if err := closeRestorePlacementChild(storage); err != nil {
+			t.Error(err)
+		}
+	}()
+	candidate := restoreReturnCandidate{kind: returnOriginalDatabase, identity: original.Identity}
+	livePath := filepath.Join(storagePath, "manga.sqlite")
+	if err := os.WriteFile(livePath, []byte("occupied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := restoreOriginalDatabase(ctx, storage, restoreID, candidate)
+	if got != (restoreFileMoveResult{}) || !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("occupied: result=%+v err=%v", got, err)
+	}
+	if data, err := os.ReadFile(livePath); err != nil || string(data) != "occupied" {
+		t.Fatalf("occupied destination changed: %q err=%v", data, err)
+	}
+	if err := os.Remove(livePath); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	got, err = restoreOriginalDatabase(cancelled, storage, restoreID, candidate)
+	if got != (restoreFileMoveResult{}) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: result=%+v err=%v", got, err)
+	}
+	got, err = restoreOriginalDatabase(ctx, storage, restoreID, candidate)
+	if !got.attempted || !got.confirmed || err != nil {
+		t.Fatalf("move: result=%+v err=%v", got, err)
+	}
+	if observed := observeRestorePlacement(ctx, storage, "manga.sqlite", restore.PlacementFile); observed != original {
+		t.Fatalf("restored observation: %+v, want %+v", observed, original)
+	}
+	if _, err := os.Stat(retiredPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retired source still present: %v", err)
+	}
+}
+
 func TestNextRestoreReturn(t *testing.T) {
 	oldDB := restore.FileIdentity{FileID: "old database"}
 	oldCovers := restore.FileIdentity{FileID: "old covers"}

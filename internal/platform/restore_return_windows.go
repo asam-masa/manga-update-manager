@@ -68,6 +68,49 @@ func holdRetiredRestoreDatabase(ctx context.Context, storage windows.Handle, res
 	return held, nil
 }
 
+// restoreOriginalDatabase borrows the verified storage root and its cursor
+// under the storage lock. The root must permit listing and traversal, with
+// read/write sharing and no delete sharing so it can also be the rename target.
+func restoreOriginalDatabase(ctx context.Context, storage windows.Handle, restoreID string, candidate restoreReturnCandidate) (result restoreFileMoveResult, err error) {
+	held, err := holdRetiredRestoreDatabase(ctx, storage, restoreID, candidate)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		closeErr := held.close()
+		if closeErr != nil {
+			result.confirmed = false
+		}
+		err = errors.Join(err, closeErr, ctx.Err())
+	}()
+	const name = "manga.sqlite"
+	live := observeRestorePlacement(ctx, storage, name, restore.PlacementFile)
+	if live.State != restore.Absent || live.Err != nil {
+		return result, fmt.Errorf("confirm original DB destination absent: %w", errors.Join(restore.ErrIncompletePlacement, live.Err))
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	result.attempted = true
+	moveErr := renameHeldRestoreFileNoReplace(held.file, storage, name)
+	closeErr := closeRestorePlacementChild(held.file)
+	held.file = 0
+	if closeErr != nil {
+		return result, errors.Join(moveErr, closeErr)
+	}
+	checkContext := context.WithoutCancel(ctx)
+	for range 2 {
+		restored := observeRestorePlacement(checkContext, storage, name, restore.PlacementFile)
+		retired := observeRestorePlacement(checkContext, held.directory, name, restore.PlacementFile)
+		if restored.Err != nil || retired.Err != nil || restored.State != restore.Present ||
+			restored.Identity != candidate.identity || retired.State != restore.Absent {
+			return result, fmt.Errorf("confirm original DB return: %w", errors.Join(restore.ErrIncompletePlacement, moveErr, restored.Err, retired.Err))
+		}
+	}
+	result.confirmed = true
+	return result, moveErr
+}
+
 // nextRestoreReturn uses the same plan and verified placement as evacuation.
 // A result describes the next candidate or current state; callers must
 // independently verify any operation and reobserve after it.

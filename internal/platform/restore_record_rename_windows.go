@@ -35,7 +35,7 @@ func moveHeldRestoreFileToStage(source, workspace windows.Handle, stagedID strin
 }
 
 // renameHeldRestoreFileNoReplace requires an already validated ASCII name:
-// a fixed record name or the fixed-format staged file name.
+// a fixed record name, a fixed-format staged file name, or "manga.sqlite".
 func renameHeldRestoreFileNoReplace(source, destination windows.Handle, name string) error {
 	// FILE_RENAME_INFORMATION, with space for the largest allowed name and
 	// the trailing structure padding expected by the native call.
