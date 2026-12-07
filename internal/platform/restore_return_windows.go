@@ -23,28 +23,37 @@ type restoreReturnCandidate struct {
 	identity restore.FileIdentity
 }
 
-type heldRetiredRestoreDatabase struct {
-	root, directory, file windows.Handle
+type heldRetiredRestoreObject struct {
+	root, directory, object windows.Handle
+	name                    string
+	kind                    restore.PlacementKind
 }
 
-func (held *heldRetiredRestoreDatabase) close() (err error) {
-	for _, handle := range [...]windows.Handle{held.file, held.directory, held.root} {
+func (held *heldRetiredRestoreObject) close() (err error) {
+	for _, handle := range [...]windows.Handle{held.object, held.directory, held.root} {
 		if handle != 0 {
 			err = errors.Join(err, closeRestorePlacementChild(handle))
 		}
 	}
-	*held = heldRetiredRestoreDatabase{}
+	*held = heldRetiredRestoreObject{}
 	return err
 }
 
-// holdRetiredRestoreDatabase borrows the verified storage and its enumeration
+// holdRetiredRestoreObject borrows the verified storage and its enumeration
 // cursor under the storage lock. The caller owns the successful result.
-func holdRetiredRestoreDatabase(ctx context.Context, storage windows.Handle, restoreID string, candidate restoreReturnCandidate) (result *heldRetiredRestoreDatabase, err error) {
-	if !validRestorePlacementID(restoreID) || candidate.kind != returnOriginalDatabase ||
-		candidate.identity == (restore.FileIdentity{}) {
+func holdRetiredRestoreObject(ctx context.Context, storage windows.Handle, restoreID string, candidate restoreReturnCandidate) (result *heldRetiredRestoreObject, err error) {
+	if !validRestorePlacementID(restoreID) || candidate.identity == (restore.FileIdentity{}) {
 		return nil, restore.ErrIncompletePlacement
 	}
-	held := &heldRetiredRestoreDatabase{}
+	held := &heldRetiredRestoreObject{}
+	switch candidate.kind {
+	case returnOriginalDatabase:
+		held.name, held.kind = "manga.sqlite", restore.PlacementFile
+	case returnOriginalCovers:
+		held.name, held.kind = "covers", restore.PlacementDirectory
+	default:
+		return nil, restore.ErrIncompletePlacement
+	}
 	defer func() {
 		err = errors.Join(err, ctx.Err())
 		if err != nil {
@@ -61,18 +70,18 @@ func holdRetiredRestoreDatabase(ctx context.Context, storage windows.Handle, res
 	if err != nil || missing {
 		return nil, fmt.Errorf("hold restore retirement directory: %w", errors.Join(restore.ErrIncompletePlacement, err))
 	}
-	held.file, err = holdRestoreMoveFile(ctx, held.directory, "manga.sqlite", candidate.identity)
+	held.object, err = holdRestoreMoveChild(ctx, held.directory, held.name, held.kind == restore.PlacementDirectory, candidate.identity)
 	if err != nil {
 		return nil, err
 	}
 	return held, nil
 }
 
-// restoreOriginalDatabase borrows the verified storage root and its cursor
+// restoreOriginalObject borrows the verified storage root and its cursor
 // under the storage lock. The root must permit listing and traversal, with
 // read/write sharing and no delete sharing so it can also be the rename target.
-func restoreOriginalDatabase(ctx context.Context, storage windows.Handle, restoreID string, candidate restoreReturnCandidate) (result restoreFileMoveResult, err error) {
-	held, err := holdRetiredRestoreDatabase(ctx, storage, restoreID, candidate)
+func restoreOriginalObject(ctx context.Context, storage windows.Handle, restoreID string, candidate restoreReturnCandidate) (result restoreFileMoveResult, err error) {
+	held, err := holdRetiredRestoreObject(ctx, storage, restoreID, candidate)
 	if err != nil {
 		return result, err
 	}
@@ -83,28 +92,27 @@ func restoreOriginalDatabase(ctx context.Context, storage windows.Handle, restor
 		}
 		err = errors.Join(err, closeErr, ctx.Err())
 	}()
-	const name = "manga.sqlite"
-	live := observeRestorePlacement(ctx, storage, name, restore.PlacementFile)
+	live := observeRestorePlacement(ctx, storage, held.name, held.kind)
 	if live.State != restore.Absent || live.Err != nil {
-		return result, fmt.Errorf("confirm original DB destination absent: %w", errors.Join(restore.ErrIncompletePlacement, live.Err))
+		return result, fmt.Errorf("confirm original %s destination absent: %w", held.name, errors.Join(restore.ErrIncompletePlacement, live.Err))
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 	result.attempted = true
-	moveErr := renameHeldRestoreFileNoReplace(held.file, storage, name)
-	closeErr := closeRestorePlacementChild(held.file)
-	held.file = 0
+	moveErr := renameHeldRestoreObjectNoReplace(held.object, storage, held.name)
+	closeErr := closeRestorePlacementChild(held.object)
+	held.object = 0
 	if closeErr != nil {
 		return result, errors.Join(moveErr, closeErr)
 	}
 	checkContext := context.WithoutCancel(ctx)
 	for range 2 {
-		restored := observeRestorePlacement(checkContext, storage, name, restore.PlacementFile)
-		retired := observeRestorePlacement(checkContext, held.directory, name, restore.PlacementFile)
+		restored := observeRestorePlacement(checkContext, storage, held.name, held.kind)
+		retired := observeRestorePlacement(checkContext, held.directory, held.name, held.kind)
 		if restored.Err != nil || retired.Err != nil || restored.State != restore.Present ||
 			restored.Identity != candidate.identity || retired.State != restore.Absent {
-			return result, fmt.Errorf("confirm original DB return: %w", errors.Join(restore.ErrIncompletePlacement, moveErr, restored.Err, retired.Err))
+			return result, fmt.Errorf("confirm original %s return: %w", held.name, errors.Join(restore.ErrIncompletePlacement, moveErr, restored.Err, retired.Err))
 		}
 	}
 	result.confirmed = true
