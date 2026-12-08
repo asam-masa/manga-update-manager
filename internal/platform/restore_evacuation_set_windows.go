@@ -17,6 +17,16 @@ func evacuateRestoreSet(ctx context.Context, storage windows.Handle, decision re
 	if err != nil {
 		return incompleteRestorePlacement{}, err
 	}
+	trackedCovers := false
+	for _, location := range current.images {
+		if location == restore.NewImageLive {
+			trackedCovers = true
+			break
+		}
+	}
+	if current.originals.Covers.LiveOccupied && !trackedCovers {
+		return incompleteRestorePlacement{}, fmt.Errorf("empty live covers has no move history in this recovery: %w", restore.ErrIncompletePlacement)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return incompleteRestorePlacement{}, err
@@ -26,9 +36,15 @@ func evacuateRestoreSet(ctx context.Context, storage windows.Handle, decision re
 			return incompleteRestorePlacement{}, err
 		}
 		if candidate.kind == 0 {
-			return current, nil
-		}
-		if err := evacuateRestoreSetCandidate(ctx, storage, plan, current, candidate); err != nil {
+			if !current.originals.Covers.LiveOccupied {
+				return current, nil
+			}
+			if err := discardTrackedRestoreCovers(ctx, storage, current.liveCovers); err != nil {
+				return incompleteRestorePlacement{}, err
+			}
+			current.originals.Covers.LiveOccupied = false
+			current.liveCovers = restore.FileIdentity{}
+		} else if err := evacuateRestoreSetCandidate(ctx, storage, plan, current, candidate); err != nil {
 			return incompleteRestorePlacement{}, err
 		}
 		observed, err := locateIncompleteRestorePlacement(ctx, storage, decision, plan)
@@ -49,6 +65,37 @@ func evacuateRestoreSet(ctx context.Context, storage windows.Handle, decision re
 		}
 		current = observed
 	}
+}
+
+// discardTrackedRestoreCovers is used only after this recovery has moved the
+// recorded images out of the same observed directory.
+func discardTrackedRestoreCovers(ctx context.Context, storage windows.Handle, expected restore.FileIdentity) error {
+	covers, missing, err := matchHeldDirectoryChildWithAccess(ctx, storage, "covers", true,
+		windows.DELETE|windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, 0)
+	if err != nil || missing {
+		return fmt.Errorf("hold empty restore covers: %w", errors.Join(restore.ErrIncompletePlacement, err))
+	}
+	id, err := restoreRecordHandleIdentity(covers)
+	if err == nil && imagePlacementIdentity(id.VolumeSerial, id.FileID) != expected {
+		err = restore.ErrIncompletePlacement
+	}
+	if err == nil {
+		nonempty := false
+		err = walkRestoreRecordDirectory(ctx, covers, func(_ restoreRecordDirectoryEntry) {
+			nonempty = true
+		})
+		if nonempty {
+			err = errors.Join(err, restore.ErrIncompletePlacement)
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		mark := byte(1)
+		err = windows.SetFileInformationByHandle(covers, windows.FileDispositionInfo, &mark, 1)
+	}
+	return errors.Join(err, closeRestorePlacementChild(covers), ctx.Err())
 }
 
 func evacuateRestoreSetCandidate(ctx context.Context, storage windows.Handle, plan *restore.Plan, current incompleteRestorePlacement, candidate restoreEvacuation) (err error) {

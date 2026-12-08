@@ -126,8 +126,27 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 		}
 	}
 	checkEvacuated()
+	if err := os.Mkdir(covers, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := evacuateRestoreSet(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("untracked empty covers: %v", err)
+	}
+	if _, err := os.Stat(covers); err != nil {
+		t.Fatalf("untracked empty covers not preserved: %v", err)
+	}
+	coversObservation := observeRestorePlacement(ctx, storage, "covers", restore.PlacementDirectory)
+	if coversObservation.State != restore.Present {
+		t.Fatalf("observe covers fixture: %+v", coversObservation)
+	}
+	if err := discardTrackedRestoreCovers(ctx, storage, plan.NewDatabase.Identity); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("unmatched covers identity: %v", err)
+	}
 	if err := os.Rename(filepath.Join(workspace, stagedName(second.StagedID)), filepath.Join(covers, second.ImageID+".png")); err != nil {
 		t.Fatal(err)
+	}
+	if err := discardTrackedRestoreCovers(ctx, storage, coversObservation.Identity); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("nonempty covers: %v", err)
 	}
 	checkEvacuated()
 	checkEvacuated() // The already staged state needs no further moves.
