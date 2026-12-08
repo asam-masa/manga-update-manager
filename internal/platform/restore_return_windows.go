@@ -119,6 +119,55 @@ func restoreOriginalObject(ctx context.Context, storage windows.Handle, restoreI
 	return result, moveErr
 }
 
+// returnRestoreOriginals borrows the verified, move-compatible storage
+// handle and its enumeration cursor under the caller's storage lock.
+func returnRestoreOriginals(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan) (incompleteRestorePlacement, error) {
+	current, err := locateIncompleteRestorePlacement(ctx, storage, decision, plan)
+	if err != nil {
+		return incompleteRestorePlacement{}, err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return incompleteRestorePlacement{}, err
+		}
+		candidate, err := nextRestoreReturn(plan, current)
+		if err != nil {
+			return incompleteRestorePlacement{}, err
+		}
+		// Do not begin even the DB move when the original set cannot be
+		// restored without first resolving an occupied covers directory.
+		if current.originals.Covers.LiveOccupied {
+			return incompleteRestorePlacement{}, fmt.Errorf("live covers blocks original restore return: %w", restore.ErrIncompletePlacement)
+		}
+		switch candidate.kind {
+		case restoreOriginalsInPlace:
+			return current, nil
+		case returnOriginalDatabase:
+			current.originals.Database.Location = restore.OriginalLive
+		case returnOriginalCovers:
+			current.originals.Covers.Location = restore.OriginalLive
+			current.liveCovers = candidate.identity
+		default:
+			return incompleteRestorePlacement{}, restore.ErrIncompletePlacement
+		}
+		result, err := restoreOriginalObject(ctx, storage, plan.RestoreID, candidate)
+		if err != nil {
+			return incompleteRestorePlacement{}, err
+		}
+		if !result.attempted || !result.confirmed {
+			return incompleteRestorePlacement{}, restore.ErrIncompletePlacement
+		}
+		observed, err := locateIncompleteRestorePlacement(ctx, storage, decision, plan)
+		if err != nil {
+			return incompleteRestorePlacement{}, err
+		}
+		if !sameIncompleteRestorePlacement(observed, current) {
+			return incompleteRestorePlacement{}, fmt.Errorf("restore placement changed outside the selected return: %w", restore.ErrIncompletePlacement)
+		}
+		current = observed
+	}
+}
+
 // nextRestoreReturn uses the same plan and verified placement as evacuation.
 // A result describes the next candidate or current state; callers must
 // independently verify any operation and reobserve after it.
