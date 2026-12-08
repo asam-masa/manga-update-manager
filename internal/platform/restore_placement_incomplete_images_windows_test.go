@@ -15,8 +15,22 @@ import (
 
 func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
-	storage := openRestoreTestDirectory(t, root)
+	basePath := t.TempDir()
+	root := filepath.Join(basePath, "storage")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	storage, missing, err := matchHeldDirectoryChildWithAccess(ctx, openRestoreTestDirectory(t, basePath), "storage", true,
+		windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil || missing {
+		t.Fatalf("hold storage: missing=%v err=%v", missing, err)
+	}
+	t.Cleanup(func() {
+		if err := closeRestorePlacementChild(storage); err != nil {
+			t.Error(err)
+		}
+	})
 	id := func(digit string) string { return strings.Repeat(digit, 32) }
 	plan := &restore.Plan{
 		RestoreID: id("1"), WorkspaceID: id("2"), NewDatabase: restore.StagedFile{StagedID: id("3")},
@@ -132,6 +146,12 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	if _, err := evacuateRestoreSet(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
 		t.Fatalf("untracked empty covers: %v", err)
 	}
+	if _, err := returnRestoreOriginals(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("occupied return: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(retired, "manga.sqlite")); err != nil {
+		t.Fatalf("old DB changed despite occupied covers: %v", err)
+	}
 	if _, err := os.Stat(covers); err != nil {
 		t.Fatalf("untracked empty covers not preserved: %v", err)
 	}
@@ -150,4 +170,20 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	}
 	checkEvacuated()
 	checkEvacuated() // The already staged state needs no further moves.
+	checkReturned := func() {
+		t.Helper()
+		got, err := returnRestoreOriginals(ctx, storage, restore.IncompleteCandidate, plan)
+		if err != nil || got.originals.Database.Location != restore.OriginalLive ||
+			got.originals.Covers.Location != restore.OriginalLive || got.liveCovers != oldCovers ||
+			got.database != restore.NewDatabaseStaged ||
+			got.images[first.ImageID] != restore.NewImageStaged || got.images[second.ImageID] != restore.NewImageStaged {
+			t.Fatalf("return result=%+v err=%v", got, err)
+		}
+	}
+	checkReturned()
+	if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
+		t.Fatal(err)
+	}
+	checkReturned() // Resume after only the original DB was returned.
+	checkReturned()
 }

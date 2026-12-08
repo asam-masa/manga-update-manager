@@ -58,13 +58,16 @@ func evacuateRestoreSet(ctx context.Context, storage windows.Handle, decision re
 		case evacuateRestoreImage:
 			current.images[candidate.imageID] = restore.NewImageStaged
 		}
-		if observed.originals != current.originals || observed.database != current.database ||
-			observed.workspace != current.workspace || observed.liveCovers != current.liveCovers ||
-			!maps.Equal(observed.images, current.images) {
+		if !sameIncompleteRestorePlacement(observed, current) {
 			return incompleteRestorePlacement{}, fmt.Errorf("restore placement changed outside the selected move: %w", restore.ErrIncompletePlacement)
 		}
 		current = observed
 	}
+}
+
+func sameIncompleteRestorePlacement(a, b incompleteRestorePlacement) bool {
+	return a.originals == b.originals && a.database == b.database && a.workspace == b.workspace &&
+		a.liveCovers == b.liveCovers && maps.Equal(a.images, b.images)
 }
 
 // discardTrackedRestoreCovers is used only after this recovery has moved the
