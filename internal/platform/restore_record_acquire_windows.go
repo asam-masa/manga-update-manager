@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ func ProcessRestoreRecords(ctx context.Context, directory string, checkComplete 
 	if err := verifyRestoreRecordParent(parent, directory); err != nil {
 		return restore.Stop, err
 	}
-	decision, plan, err := processRestoreRecords(ctx, parent)
+	decision, plan, records, err := processRestoreRecords(ctx, parent)
 	if err != nil {
 		return restore.Stop, err
 	}
@@ -43,6 +44,11 @@ func ProcessRestoreRecords(ctx context.Context, directory string, checkComplete 
 			return restore.Stop, restore.ErrCompletedPlacement
 		}
 		if err := checkComplete(ctx, plan); err != nil {
+			return restore.Stop, err
+		}
+	}
+	if decision == restore.CompleteCandidate || decision == restore.IncompleteCandidate {
+		if err := recheckHeldRestoreRecords(ctx, parent, records); err != nil {
 			return restore.Stop, err
 		}
 	}
@@ -92,14 +98,14 @@ func classifyAcquiredRestoreRecords(ctx context.Context, records restoreRecordOb
 // processRestoreRecords borrows verified move-compatible storage
 // and its cursor under the caller's storage lock. It returns a plan only for
 // a complete candidate whose physical placement has been verified.
-func processRestoreRecords(ctx context.Context, storage windows.Handle) (restore.Decision, *restore.Plan, error) {
+func processRestoreRecords(ctx context.Context, storage windows.Handle) (restore.Decision, *restore.Plan, restoreRecordObservations, error) {
 	records, err := acquireHeldRestoreRecords(ctx, storage)
 	if err != nil {
-		return restore.Stop, nil, err
+		return restore.Stop, nil, restoreRecordObservations{}, err
 	}
 	decision, plan, err := classifyAcquiredRestoreRecords(ctx, records)
 	if err != nil {
-		return restore.Stop, nil, err
+		return restore.Stop, nil, restoreRecordObservations{}, err
 	}
 	switch decision {
 	case restore.IncompleteCandidate:
@@ -109,9 +115,26 @@ func processRestoreRecords(ctx context.Context, storage windows.Handle) (restore
 		err = checkHeldCompletedRestorePlacement(ctx, storage, decision, plan)
 	}
 	if err = errors.Join(err, ctx.Err()); err != nil {
-		return restore.Stop, nil, err
+		return restore.Stop, nil, restoreRecordObservations{}, err
 	}
-	return decision, plan, nil
+	return decision, plan, records, nil
+}
+
+func recheckHeldRestoreRecords(ctx context.Context, parent windows.Handle, expected restoreRecordObservations) error {
+	observed, err := acquireHeldRestoreRecords(ctx, parent)
+	if err != nil {
+		return err
+	}
+	if expected.identities != observed.identities || expected.unpublished != observed.unpublished {
+		return errRestoreRecordMismatch
+	}
+	for i, file := range expected.files {
+		other := observed.files[i]
+		if file.State != other.State || !bytes.Equal(file.Bytes, other.Bytes) {
+			return errRestoreRecordMismatch
+		}
+	}
+	return ctx.Err()
 }
 
 func verifyRestoreRecordParent(parent windows.Handle, directory string) error {
@@ -139,6 +162,12 @@ type restoreRecordAcquisitionOps struct {
 type restoreRecordObservations struct {
 	files       [2]restore.Observation
 	unpublished restore.ObservationState
+	identities  restoreRecordIdentities
+}
+
+type restoreRecordIdentities struct {
+	active BackupWorkDirectoryIdentity
+	files  [2]BackupWorkDirectoryIdentity
 }
 
 type restoreRecordPass struct {
@@ -185,8 +214,13 @@ func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops resto
 	if first.unpublished != second.unpublished {
 		return result, errRestoreRecordMismatch
 	}
-	for _, pair := range [...][2]windows.Handle{{first.active, second.active}, {first.files[0], second.files[0]}, {first.files[1], second.files[1]}} {
-		if err := compareRestoreRecordHandles(pair[0], pair[1], ops); err != nil {
+	result.identities.active, err = compareRestoreRecordHandles(first.active, second.active, ops)
+	if err != nil {
+		return result, err
+	}
+	for i, handle := range first.files {
+		result.identities.files[i], err = compareRestoreRecordHandles(handle, second.files[i], ops)
+		if err != nil {
 			return result, err
 		}
 	}
@@ -242,23 +276,23 @@ func (p *restoreRecordPass) observe(ctx context.Context, parent windows.Handle, 
 	return nil
 }
 
-func compareRestoreRecordHandles(first, second windows.Handle, ops restoreRecordAcquisitionOps) error {
+func compareRestoreRecordHandles(first, second windows.Handle, ops restoreRecordAcquisitionOps) (BackupWorkDirectoryIdentity, error) {
 	if first == 0 && second == 0 {
-		return nil
+		return BackupWorkDirectoryIdentity{}, nil
 	}
 	if first == 0 || second == 0 {
-		return errRestoreRecordMismatch
+		return BackupWorkDirectoryIdentity{}, errRestoreRecordMismatch
 	}
 	a, err := ops.identify(first)
 	if err != nil {
-		return err
+		return BackupWorkDirectoryIdentity{}, err
 	}
 	b, err := ops.identify(second)
 	if err != nil {
-		return err
+		return BackupWorkDirectoryIdentity{}, err
 	}
 	if a != b {
-		return fmt.Errorf("restore record changed: %w", errRestoreRecordMismatch)
+		return BackupWorkDirectoryIdentity{}, fmt.Errorf("restore record changed: %w", errRestoreRecordMismatch)
 	}
-	return nil
+	return a, nil
 }

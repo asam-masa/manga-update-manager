@@ -54,7 +54,7 @@ func TestProcessRestoreRecords(t *testing.T) {
 	})
 	check := func(want restore.Decision, cause error) {
 		t.Helper()
-		got, plan, err := processRestoreRecords(ctx, storage)
+		got, plan, _, err := processRestoreRecords(ctx, storage)
 		if got != want || (plan != nil) != (want == restore.CompleteCandidate) || !errors.Is(err, cause) {
 			t.Fatalf("decision=%v plan=%v err=%v, want %v / %v", got, plan, err, want, cause)
 		}
@@ -94,6 +94,39 @@ func TestProcessRestoreRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(restore.CompleteCandidate, nil)
+	checkAfterVerification := func(t *testing.T, verify func() error, want restore.Decision, cause error) {
+		t.Helper()
+		called := false
+		got, err := ProcessRestoreRecords(ctx, canonicalPath, func(context.Context, *restore.Plan) error {
+			called = true
+			return verify()
+		})
+		if !called || got != want || !errors.Is(err, cause) {
+			t.Fatalf("called=%v decision=%v err=%v, want %v / %v", called, got, err, want, cause)
+		}
+	}
+	checkAfterVerification(t, func() error { return nil }, restore.CompleteCandidate, nil)
+	t.Run("body changed on the same file", func(t *testing.T) {
+		checkAfterVerification(t, func() error {
+			return os.WriteFile(recordPath, []byte(body+"\n"), 0600)
+		}, restore.Stop, errRestoreRecordMismatch)
+		write(recordPath, body)
+	})
+	t.Run("same bytes in a different file", func(t *testing.T) {
+		previous := filepath.Join(path, "previous-plan")
+		checkAfterVerification(t, func() error {
+			if err := os.Rename(recordPath, previous); err != nil {
+				return err
+			}
+			return os.WriteFile(recordPath, []byte(body), 0600)
+		}, restore.Stop, errRestoreRecordMismatch)
+		if err := os.Remove(recordPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(previous, recordPath); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if data, err := os.ReadFile(oldPath); err != nil || string(data) != "old DB" {
 		t.Fatalf("complete candidate changed old DB: %q / %v", data, err)
 	}
@@ -106,7 +139,10 @@ func TestProcessRestoreRecords(t *testing.T) {
 	if err := os.Remove(liveCovers); err != nil {
 		t.Fatal(err)
 	}
-	check(restore.IncompleteCandidate, nil)
+	decision, err := ProcessRestoreRecords(ctx, canonicalPath, nil)
+	if decision != restore.IncompleteCandidate || err != nil {
+		t.Fatalf("incomplete candidate: decision=%v err=%v", decision, err)
+	}
 	if got := observeRestorePlacement(ctx, storage, "manga.sqlite", restore.PlacementFile); got != old {
 		t.Fatalf("old DB was not restored: got %+v want %+v", got, old)
 	}
