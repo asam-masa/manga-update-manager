@@ -56,7 +56,7 @@ func createRestoreRecordDirectory(ctx context.Context, storagePath string) (_ *r
 	if err := verifyRestoreRecordParent(parent, storagePath); err != nil {
 		return nil, err
 	}
-	_, count, err := listRestoreRecordDirectoryName(ctx, parent)
+	_, count, err := listRestoreRecordDirectoryName(ctx, parent, restore.ActiveDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -66,14 +66,15 @@ func createRestoreRecordDirectory(ctx context.Context, storagePath string) (_ *r
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	owner.handle, err = createRestoreRecordDirectoryChild(parent)
+	owner.handle, err = createRestoreRecordDirectoryChild(parent, restore.ActiveDirectory,
+		windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkRestoreRecordChild(owner.handle, true); err != nil {
 		return nil, err
 	}
-	entry, count, err := listRestoreRecordDirectoryName(ctx, parent)
+	entry, count, err := listRestoreRecordDirectoryName(ctx, parent, restore.ActiveDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -92,9 +93,9 @@ func createRestoreRecordDirectory(ctx context.Context, storagePath string) (_ *r
 	return owner, nil
 }
 
-func listRestoreRecordDirectoryName(ctx context.Context, parent windows.Handle) (entry restoreRecordDirectoryEntry, count int, err error) {
+func listRestoreRecordDirectoryName(ctx context.Context, parent windows.Handle, name string) (entry restoreRecordDirectoryEntry, count int, err error) {
 	err = walkRestoreRecordDirectory(ctx, parent, func(candidate restoreRecordDirectoryEntry) {
-		if strings.EqualFold(candidate.Name, restore.ActiveDirectory) {
+		if strings.EqualFold(candidate.Name, name) {
 			entry = candidate
 			count++
 		}
@@ -102,8 +103,9 @@ func listRestoreRecordDirectoryName(ctx context.Context, parent windows.Handle) 
 	return entry, count, err
 }
 
-func createRestoreRecordDirectoryChild(parent windows.Handle) (windows.Handle, error) {
-	name, err := windows.NewNTUnicodeString(restore.ActiveDirectory)
+// createRestoreRecordDirectoryChild requires a validated single component.
+func createRestoreRecordDirectoryChild(parent windows.Handle, component string, access, share uint32) (windows.Handle, error) {
+	name, err := windows.NewNTUnicodeString(component)
 	if err != nil {
 		return 0, err
 	}
@@ -115,8 +117,8 @@ func createRestoreRecordDirectoryChild(parent windows.Handle) (windows.Handle, e
 	}
 	var status windows.IO_STATUS_BLOCK
 	var handle windows.Handle
-	err = windows.NtCreateFile(&handle, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
-		&attributes, &status, nil, windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ, windows.FILE_CREATE,
+	err = windows.NtCreateFile(&handle, access,
+		&attributes, &status, nil, windows.FILE_ATTRIBUTE_NORMAL, share, windows.FILE_CREATE,
 		windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		return 0, err
