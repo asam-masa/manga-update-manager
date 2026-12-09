@@ -65,7 +65,7 @@ func holdOrCreateRestoreRecordArchiveChild(ctx context.Context, parent windows.H
 		return 0, fmt.Errorf("create restore record archive parent %q: %w", name, err)
 	}
 	if err := verifyCreatedRestoreRecordArchiveChild(ctx, parent, handle, name); err != nil {
-		return 0, errors.Join(err, windows.CloseHandle(handle))
+		return 0, errors.Join(err, closeRestorePlacementChild(handle))
 	}
 	return handle, nil
 }

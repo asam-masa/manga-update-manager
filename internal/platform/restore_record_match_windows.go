@@ -69,7 +69,7 @@ func matchHeldDirectoryChildWithAccess(ctx context.Context, parent windows.Handl
 		err = matchOpenRestoreRecordChild(parent, child, entry)
 	}
 	if err = errors.Join(err, ctx.Err()); err != nil {
-		return 0, false, errors.Join(err, windows.CloseHandle(child))
+		return 0, false, errors.Join(err, closeRestorePlacementChild(child))
 	}
 	return child, false, nil
 }

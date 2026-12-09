@@ -219,7 +219,7 @@ func TestAcquireRestoreRecordsRejectsChangedObservationAndCloseFailure(t *testin
 		}
 		return nil
 	}
-	observations, err := acquireRestoreRecords(context.Background(), 1, ops)
+	observations, err := acquireRestoreRecords(context.Background(), 1, restore.ActiveDirectory, ops)
 	if !errors.Is(err, errRestoreRecordMismatch) || !errors.Is(err, closeFailure) ||
 		observations.unpublished != restore.Unknown || observations.files[0].State != restore.Unknown ||
 		!slices.Equal(closed, []windows.Handle{3, 2}) {
@@ -278,7 +278,7 @@ func TestAcquireRestoreRecordsDiscardsBodyOnLateFailure(t *testing.T) {
 					return nil
 				},
 			}
-			got, err := acquireRestoreRecords(ctx, 5, ops)
+			got, err := acquireRestoreRecords(ctx, 5, restore.ActiveDirectory, ops)
 			wantClosed := []windows.Handle{4, 3, 2, 1}
 			if changed {
 				wantClosed = wantClosed[1:]
