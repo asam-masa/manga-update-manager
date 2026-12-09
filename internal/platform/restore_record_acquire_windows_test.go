@@ -2,15 +2,102 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"golang.org/x/sys/windows"
 )
+
+func TestRecoverIncompleteRestoreFromRecords(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	path := filepath.Join(base, "storage")
+	restoreID, workspaceID, stagedID := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32)
+	retired := filepath.Join(path, "restore-retired", restoreID)
+	workspace := filepath.Join(path, ".manga-update-backup-db-"+workspaceID)
+	active := filepath.Join(path, restore.ActiveDirectory)
+	for _, dir := range []string{retired, workspace, active} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storage, missing, err := matchHeldDirectoryChildWithAccess(ctx, openRestoreTestDirectory(t, base), "storage", true,
+		windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil || missing {
+		t.Fatalf("hold storage: missing=%v err=%v", missing, err)
+	}
+	t.Cleanup(func() {
+		if err := closeRestorePlacementChild(storage); err != nil {
+			t.Error(err)
+		}
+	})
+	canonicalPath, err := backupHandlePath(storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := AcquireStorageLock(canonicalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	check := func(want restore.Decision, cause error) {
+		t.Helper()
+		got, err := recoverIncompleteRestoreFromRecords(ctx, storage)
+		if got != want || !errors.Is(err, cause) {
+			t.Fatalf("decision=%v err=%v, want %v / %v", got, err, want, cause)
+		}
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldPath := filepath.Join(retired, "manga.sqlite")
+	newName := ".manga-update-restore-" + stagedID + ".partial"
+	write(oldPath, "old DB")
+	write(filepath.Join(workspace, newName), "new DB")
+	check(restore.NoRecords, nil)
+	recordPath := filepath.Join(active, restore.PlanName)
+	write(recordPath, "{}")
+	check(restore.Stop, restore.ErrInvalidRecord)
+	if data, err := os.ReadFile(oldPath); err != nil || string(data) != "old DB" {
+		t.Fatalf("old DB changed on uncertain records: %q / %v", data, err)
+	}
+	old := observeRestorePlacement(ctx, openRestoreTestDirectory(t, retired), "manga.sqlite", restore.PlacementFile)
+	newDB := observeRestorePlacement(ctx, openRestoreTestDirectory(t, workspace), newName, restore.PlacementFile)
+	body := fmt.Sprintf(`{"version":1,"restoreId":%q,"workspaceId":%q,"oldDatabase":{"volumeSerial":%q,"fileId":%q},"oldCovers":null,"newDatabase":{"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}},"newImages":[]}`,
+		restoreID, workspaceID, old.Identity.VolumeSerial, old.Identity.FileID, stagedID, newDB.Identity.VolumeSerial, newDB.Identity.FileID)
+	write(recordPath, body)
+	completionPath := filepath.Join(active, restore.CompletionName)
+	write(completionPath, fmt.Sprintf(`{"version":1,"restoreId":%q,"planSha256":"%x"}`, restoreID, sha256.Sum256([]byte(body))))
+	check(restore.CompleteCandidate, nil)
+	if data, err := os.ReadFile(oldPath); err != nil || string(data) != "old DB" {
+		t.Fatalf("complete candidate changed old DB: %q / %v", data, err)
+	}
+	if err := os.Remove(completionPath); err != nil {
+		t.Fatal(err)
+	}
+	check(restore.IncompleteCandidate, nil)
+	if got := observeRestorePlacement(ctx, storage, "manga.sqlite", restore.PlacementFile); got != old {
+		t.Fatalf("old DB was not restored: got %+v want %+v", got, old)
+	}
+	if data, err := os.ReadFile(recordPath); err != nil || string(data) != body {
+		t.Fatalf("plan was not preserved: %q / %v", data, err)
+	}
+}
 
 func TestClassifyRestoreRecords(t *testing.T) {
 	dir, err := backupHandlePath(openRestoreTestDirectory(t, t.TempDir()))
