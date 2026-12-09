@@ -119,12 +119,25 @@ func restoreOriginalObject(ctx context.Context, storage windows.Handle, restoreI
 	return result, moveErr
 }
 
+// recoverIncompleteRestore borrows the verified, move-compatible storage
+// handle and its enumeration cursor under the caller's storage lock.
+func recoverIncompleteRestore(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan) (incompleteRestorePlacement, error) {
+	staged, err := evacuateRestoreSet(ctx, storage, decision, plan)
+	if err != nil {
+		return incompleteRestorePlacement{}, err
+	}
+	return returnRestoreOriginals(ctx, storage, decision, plan, staged)
+}
+
 // returnRestoreOriginals borrows the verified, move-compatible storage
 // handle and its enumeration cursor under the caller's storage lock.
-func returnRestoreOriginals(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan) (incompleteRestorePlacement, error) {
+func returnRestoreOriginals(ctx context.Context, storage windows.Handle, decision restore.Decision, plan *restore.Plan, staged incompleteRestorePlacement) (incompleteRestorePlacement, error) {
 	current, err := locateIncompleteRestorePlacement(ctx, storage, decision, plan)
 	if err != nil {
 		return incompleteRestorePlacement{}, err
+	}
+	if !sameIncompleteRestorePlacement(current, staged) {
+		return incompleteRestorePlacement{}, fmt.Errorf("restore placement changed before original return: %w", restore.ErrIncompletePlacement)
 	}
 	for {
 		if err := ctx.Err(); err != nil {

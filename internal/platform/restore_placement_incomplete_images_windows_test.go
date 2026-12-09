@@ -146,7 +146,7 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	if _, err := evacuateRestoreSet(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
 		t.Fatalf("untracked empty covers: %v", err)
 	}
-	if _, err := returnRestoreOriginals(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
+	if _, err := recoverIncompleteRestore(ctx, storage, restore.IncompleteCandidate, plan); !errors.Is(err, restore.ErrIncompletePlacement) {
 		t.Fatalf("occupied return: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(retired, "manga.sqlite")); err != nil {
@@ -170,9 +170,20 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 	}
 	checkEvacuated()
 	checkEvacuated() // The already staged state needs no further moves.
+	staged, err := locateIncompleteRestorePlacement(ctx, storage, restore.IncompleteCandidate, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged.workspace.FileID[0] ^= 1
+	if _, err := returnRestoreOriginals(ctx, storage, restore.IncompleteCandidate, plan, staged); !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("changed handoff: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(retired, "manga.sqlite")); err != nil {
+		t.Fatalf("old DB changed despite mismatched handoff: %v", err)
+	}
 	checkReturned := func() {
 		t.Helper()
-		got, err := returnRestoreOriginals(ctx, storage, restore.IncompleteCandidate, plan)
+		got, err := recoverIncompleteRestore(ctx, storage, restore.IncompleteCandidate, plan)
 		if err != nil || got.originals.Database.Location != restore.OriginalLive ||
 			got.originals.Covers.Location != restore.OriginalLive || got.liveCovers != oldCovers ||
 			got.database != restore.NewDatabaseStaged ||
@@ -181,6 +192,17 @@ func TestLocateIncompleteRestoreNewImagesWindows(t *testing.T) {
 		}
 	}
 	checkReturned()
+	if err := os.Rename(filepath.Join(root, "manga.sqlite"), filepath.Join(retired, "manga.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(covers)
+	if err := os.Rename(filepath.Join(workspace, stagedName(first.StagedID)), filepath.Join(covers, first.ImageID+".png")); err != nil {
+		t.Fatal(err)
+	}
+	checkReturned() // Evacuate the live image, clear covers, and return both originals.
 	if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
 		t.Fatal(err)
 	}
