@@ -26,10 +26,7 @@ func ClassifyRestoreRecords(ctx context.Context, directory string) (restore.Deci
 	parent := guard.handles[len(guard.handles)-1]
 	var records restoreRecordObservations
 	if err = verifyRestoreRecordParent(parent, directory); err == nil {
-		records, err = acquireRestoreRecords(ctx, parent, restoreRecordAcquisitionOps{
-			matchRestoreRecordChild, walkRestoreRecordDirectory, readRestoreRecordBody,
-			restoreRecordHandleIdentity, windows.CloseHandle,
-		})
+		records, err = acquireHeldRestoreRecords(ctx, parent)
 		if err == nil {
 			err = verifyRestoreRecordParent(parent, directory)
 		}
@@ -38,11 +35,43 @@ func ClassifyRestoreRecords(ctx context.Context, directory string) (restore.Deci
 	if err != nil {
 		return restore.Stop, nil, err
 	}
+	return classifyAcquiredRestoreRecords(ctx, records)
+}
+
+func acquireHeldRestoreRecords(ctx context.Context, parent windows.Handle) (restoreRecordObservations, error) {
+	return acquireRestoreRecords(ctx, parent, restoreRecordAcquisitionOps{
+		matchRestoreRecordChild, walkRestoreRecordDirectory, readRestoreRecordBody,
+		restoreRecordHandleIdentity, windows.CloseHandle,
+	})
+}
+
+func classifyAcquiredRestoreRecords(ctx context.Context, records restoreRecordObservations) (restore.Decision, *restore.Plan, error) {
 	decision, plan, err := restore.Classify(records.files[0], records.files[1], records.unpublished)
 	if err = errors.Join(err, ctx.Err()); err != nil {
 		return restore.Stop, nil, err
 	}
 	return decision, plan, nil
+}
+
+// recoverIncompleteRestoreFromRecords borrows verified move-compatible
+// storage and its cursor under the caller's storage lock. The returned
+// decision describes the record class; it never permits normal startup.
+func recoverIncompleteRestoreFromRecords(ctx context.Context, storage windows.Handle) (restore.Decision, error) {
+	records, err := acquireHeldRestoreRecords(ctx, storage)
+	if err != nil {
+		return restore.Stop, err
+	}
+	decision, plan, err := classifyAcquiredRestoreRecords(ctx, records)
+	if err != nil || decision != restore.IncompleteCandidate {
+		return decision, err
+	}
+	if _, err := recoverIncompleteRestore(ctx, storage, decision, plan); err != nil {
+		return restore.Stop, err
+	}
+	if err := ctx.Err(); err != nil {
+		return restore.Stop, err
+	}
+	return decision, nil
 }
 
 func verifyRestoreRecordParent(parent windows.Handle, directory string) error {
