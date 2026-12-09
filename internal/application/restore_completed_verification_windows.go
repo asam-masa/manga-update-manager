@@ -9,12 +9,28 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 )
 
+// processRestoreRecovery requires the caller's storage lock and returns the
+// SQL owner even on failure. Retain it and the lock on unconfirmed release.
+func processRestoreRecovery(ctx context.Context, directory string) (restore.Decision, completedRestoreSQLResult, error) {
+	var result completedRestoreSQLResult
+	decision, err := platform.ProcessRestoreRecords(ctx, directory, func(ctx context.Context, plan *restore.Plan) error {
+		var err error
+		result, err = checkCompletedRestoreDatabase(ctx, directory, restore.CompleteCandidate, plan)
+		return err
+	})
+	return decision, result, err
+}
+
 // checkCompletedRestore requires the caller's storage lock. If SQL release is
 // unconfirmed, the caller must retain the result and the lock until shutdown.
 func checkCompletedRestore(ctx context.Context, directory string, decision restore.Decision, plan *restore.Plan) (completedRestoreSQLResult, error) {
 	if err := platform.CheckRestoreCompletedPlacement(ctx, directory, decision, plan); err != nil {
 		return completedRestoreSQLResult{}, err
 	}
+	return checkCompletedRestoreDatabase(ctx, directory, decision, plan)
+}
+
+func checkCompletedRestoreDatabase(ctx context.Context, directory string, decision restore.Decision, plan *restore.Plan) (completedRestoreSQLResult, error) {
 	ops := preparedRestoreSQLOps()
 	if len(plan.NewImages) != 0 {
 		ops.check = func(ctx context.Context, session *restoreSQLSession, result *restoreSQLResult) {
