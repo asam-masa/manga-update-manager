@@ -13,6 +13,42 @@ import (
 
 var errRestoreRecordRelease = errors.New("release restore record acquisition")
 
+// ProcessRestoreRecords requires the caller's storage lock. It retains the
+// verified directory through record processing and the completed DB check.
+// A successful decision does not authorize normal startup.
+func ProcessRestoreRecords(ctx context.Context, directory string, checkComplete func(context.Context, *restore.Plan) error) (decision restore.Decision, err error) {
+	if _, err := coverDirectoryPrefixes(directory); err != nil {
+		return restore.Stop, err
+	}
+	guard, err := holdBackupDirectoryWithParentAccess(ctx, filepath.Join(directory, restore.ActiveDirectory), windows.FILE_TRAVERSE)
+	if err != nil {
+		return restore.Stop, err
+	}
+	defer func() {
+		err = errors.Join(err, guard.Close(), ctx.Err())
+		if err != nil {
+			decision = restore.Stop
+		}
+	}()
+	parent := guard.handles[len(guard.handles)-1]
+	if err := verifyRestoreRecordParent(parent, directory); err != nil {
+		return restore.Stop, err
+	}
+	decision, plan, err := processRestoreRecords(ctx, parent)
+	if err != nil {
+		return restore.Stop, err
+	}
+	if decision == restore.CompleteCandidate {
+		if checkComplete == nil {
+			return restore.Stop, restore.ErrCompletedPlacement
+		}
+		if err := checkComplete(ctx, plan); err != nil {
+			return restore.Stop, err
+		}
+	}
+	return decision, verifyRestoreRecordParent(parent, directory)
+}
+
 // ClassifyRestoreRecords requires the caller to hold the storage instance
 // lock throughout acquisition and subsequent use of the classification.
 func ClassifyRestoreRecords(ctx context.Context, directory string) (restore.Decision, *restore.Plan, error) {

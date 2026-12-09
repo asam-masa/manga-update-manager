@@ -2,8 +2,10 @@ package application
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +75,24 @@ id TEXT,relative_path TEXT,state TEXT,volume_serial TEXT,file_id TEXT,byte_size 
 		t.Fatalf("placement mismatch: SQL=%+v err=%v", result.SQL, err)
 	}
 	image.Identity = identity
+	active := filepath.Join(dir, restore.ActiveDirectory)
+	if err := os.Mkdir(active, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"version":1,"restoreId":%q,"workspaceId":%q,"oldDatabase":{"volumeSerial":%q,"fileId":%q},"oldCovers":null,"newDatabase":{"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}},"newImages":[{"imageId":%q,"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}}]}`,
+		plan.RestoreID, plan.WorkspaceID, plan.OldDatabase.VolumeSerial, plan.OldDatabase.FileID,
+		plan.NewDatabase.StagedID, plan.NewDatabase.Identity.VolumeSerial, plan.NewDatabase.Identity.FileID,
+		image.ImageID, image.StagedID, image.Identity.VolumeSerial, image.Identity.FileID)
+	completion := fmt.Sprintf(`{"version":1,"restoreId":%q,"planSha256":"%x"}`, plan.RestoreID, sha256.Sum256([]byte(body)))
+	for name, text := range map[string]string{restore.PlanName: body, restore.CompletionName: completion} {
+		if err := os.WriteFile(filepath.Join(active, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decision, result, err := processRestoreRecovery(ctx, dir)
+	if err != nil || decision != restore.CompleteCandidate || result.SQL.DB != restoreSQLReleased {
+		t.Fatalf("completed records: decision=%v SQL=%+v err=%v", decision, result.SQL, err)
+	}
 
 	for _, tc := range []struct{ name, statement string }{
 		{"duplicate", "INSERT INTO managed_covers SELECT * FROM managed_covers"},
@@ -89,10 +109,17 @@ id TEXT,relative_path TEXT,state TEXT,volume_serial TEXT,file_id TEXT,byte_size 
 			if err := errors.Join(updateErr, wrongDB.Close()); err != nil {
 				t.Fatal(err)
 			}
-			result, err := checkCompletedRestore(ctx, dir, restore.CompleteCandidate, plan)
-			if !errors.Is(err, ErrRestoreCompletedCovers) || result.SQL.DB != restoreSQLReleased {
-				t.Fatalf("management mismatch: SQL=%+v err=%v", result.SQL, err)
+			decision, result, err := processRestoreRecovery(ctx, dir)
+			if decision != restore.Stop || !errors.Is(err, ErrRestoreCompletedCovers) || result.SQL.DB != restoreSQLReleased {
+				t.Fatalf("management mismatch: decision=%v SQL=%+v err=%v", decision, result.SQL, err)
 			}
 		})
+	}
+	if err := os.Remove(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	decision, result, err = processRestoreRecovery(ctx, dir)
+	if decision != restore.Stop || err == nil || result.SQL.DB != restoreSQLNotAcquired {
+		t.Fatalf("physical mismatch: decision=%v SQL=%+v err=%v", decision, result.SQL, err)
 	}
 }

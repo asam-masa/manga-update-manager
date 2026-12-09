@@ -73,6 +73,11 @@ func (g *BackupDirectoryGuard) ReleaseResult() BackupDirectoryReleaseResult {
 // the destination file, authorize deletion, or prove write/publish capability.
 // Drive remapping and hostile attribute changes are outside this guarantee.
 func HoldBackupDirectory(ctx context.Context, destination string) (*BackupDirectoryGuard, error) {
+	return holdBackupDirectoryWithParentAccess(ctx, destination, 0)
+}
+
+func holdBackupDirectoryWithParentAccess(ctx context.Context, destination string, parentAccess uint32) (*BackupDirectoryGuard, error) {
+	parent := filepath.Dir(destination)
 	return holdBackupDirectory(ctx, destination, backupDirectoryOps{
 		drive: func(root string) uint32 {
 			p, _ := windows.UTF16PtrFromString(root) // Already lexically checked.
@@ -83,7 +88,11 @@ func HoldBackupDirectory(ctx context.Context, destination string) (*BackupDirect
 			if err != nil {
 				return 0, err
 			}
-			return windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+			access := uint32(windows.GENERIC_READ)
+			if strings.EqualFold(name, parent) {
+				access |= parentAccess
+			}
+			return windows.CreateFile(p, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 				nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 		},
 		check: checkBackupDirectory,
