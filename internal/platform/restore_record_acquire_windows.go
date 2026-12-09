@@ -81,8 +81,19 @@ func ClassifyRestoreRecords(ctx context.Context, directory string) (restore.Deci
 }
 
 func acquireHeldRestoreRecords(ctx context.Context, parent windows.Handle) (restoreRecordObservations, error) {
-	return acquireRestoreRecords(ctx, parent, restoreRecordAcquisitionOps{
-		matchRestoreRecordChild, walkRestoreRecordDirectory, readRestoreRecordBody,
+	return acquireHeldRestoreRecordsAt(ctx, parent, restore.ActiveDirectory, windows.FILE_SHARE_READ)
+}
+
+func acquireHeldRestoreRecordsAt(ctx context.Context, parent windows.Handle, directoryName string, share uint32) (restoreRecordObservations, error) {
+	match := func(ctx context.Context, heldParent windows.Handle, name string) (windows.Handle, bool, error) {
+		if name == directoryName {
+			return matchHeldDirectoryChildWithAccess(ctx, heldParent, name, true,
+				windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, share)
+		}
+		return matchRestoreRecordChild(ctx, heldParent, name)
+	}
+	return acquireRestoreRecords(ctx, parent, directoryName, restoreRecordAcquisitionOps{
+		match, walkRestoreRecordDirectory, readRestoreRecordBody,
 		restoreRecordHandleIdentity, windows.CloseHandle,
 	})
 }
@@ -125,6 +136,10 @@ func recheckHeldRestoreRecords(ctx context.Context, parent windows.Handle, expec
 	if err != nil {
 		return err
 	}
+	return errors.Join(compareRestoreRecordObservations(expected, observed), ctx.Err())
+}
+
+func compareRestoreRecordObservations(expected, observed restoreRecordObservations) error {
 	if expected.identities != observed.identities || expected.unpublished != observed.unpublished {
 		return errRestoreRecordMismatch
 	}
@@ -134,7 +149,7 @@ func recheckHeldRestoreRecords(ctx context.Context, parent windows.Handle, expec
 			return errRestoreRecordMismatch
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
 func verifyRestoreRecordParent(parent windows.Handle, directory string) error {
@@ -178,7 +193,7 @@ type restoreRecordPass struct {
 
 var restoreRecordNames = [...]string{restore.PlanName, restore.CompletionName}
 
-func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops restoreRecordAcquisitionOps) (result restoreRecordObservations, err error) {
+func acquireRestoreRecords(ctx context.Context, parent windows.Handle, directoryName string, ops restoreRecordAcquisitionOps) (result restoreRecordObservations, err error) {
 	var first, second restoreRecordPass
 	defer func() {
 		// Keep both directory references until all record handles are released.
@@ -194,7 +209,7 @@ func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops resto
 			result = restoreRecordObservations{}
 		}
 	}()
-	if err := first.observe(ctx, parent, ops); err != nil {
+	if err := first.observe(ctx, parent, directoryName, ops); err != nil {
 		return result, err
 	}
 	for i, handle := range first.files {
@@ -208,7 +223,7 @@ func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops resto
 		}
 		result.files[i] = restore.Observation{State: restore.Present, Bytes: data}
 	}
-	if err := second.observe(ctx, parent, ops); err != nil {
+	if err := second.observe(ctx, parent, directoryName, ops); err != nil {
 		return result, err
 	}
 	if first.unpublished != second.unpublished {
@@ -231,10 +246,10 @@ func acquireRestoreRecords(ctx context.Context, parent windows.Handle, ops resto
 	return result, nil
 }
 
-func (p *restoreRecordPass) observe(ctx context.Context, parent windows.Handle, ops restoreRecordAcquisitionOps) error {
+func (p *restoreRecordPass) observe(ctx context.Context, parent windows.Handle, directoryName string, ops restoreRecordAcquisitionOps) error {
 	var missing bool
 	var err error
-	p.active, missing, err = ops.match(ctx, parent, restore.ActiveDirectory)
+	p.active, missing, err = ops.match(ctx, parent, directoryName)
 	if err != nil || missing {
 		return err
 	}

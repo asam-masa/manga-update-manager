@@ -62,7 +62,7 @@ func openHeldDirectoryChildWithAccess(parent windows.Handle, name string, direct
 		return 0, false, fmt.Errorf("open restore record child %q: %w", name, err)
 	}
 	if err := checkRestoreRecordChild(handle, directory); err != nil {
-		return 0, false, errors.Join(fmt.Errorf("check restore record child %q: %w", name, err), windows.CloseHandle(handle))
+		return 0, false, errors.Join(fmt.Errorf("check restore record child %q: %w", name, err), closeRestorePlacementChild(handle))
 	}
 	return handle, false, nil
 }
