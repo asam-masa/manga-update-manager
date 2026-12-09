@@ -93,6 +93,17 @@ id TEXT,relative_path TEXT,state TEXT,volume_serial TEXT,file_id TEXT,byte_size 
 	if err != nil || decision != restore.CompleteCandidate || result.SQL.DB != restoreSQLReleased {
 		t.Fatalf("completed records: decision=%v SQL=%+v err=%v", decision, result.SQL, err)
 	}
+	if err := RecoverRestoreOnStartup(ctx, dir); err != nil {
+		t.Fatalf("start again after archive: %v", err)
+	}
+	archive := filepath.Join(dir, "restore-records", "completed", plan.RestoreID)
+	if data, err := os.ReadFile(filepath.Join(archive, restore.PlanName)); err != nil || string(data) != body {
+		t.Fatalf("archived plan: %q / %v", data, err)
+	}
+	// Reset the synthetic fixture for the failure cases.
+	if err := os.Rename(archive, active); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct{ name, statement string }{
 		{"duplicate", "INSERT INTO managed_covers SELECT * FROM managed_covers"},

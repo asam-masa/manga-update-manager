@@ -22,6 +22,11 @@ func backupAppRoot(t *testing.T) string {
 	if err := windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateDirectory2W").Find(); err != nil {
 		t.Skipf("positive capability test: %v", err)
 	}
+	return canonicalAppTestDirectory(t)
+}
+
+func canonicalAppTestDirectory(t *testing.T) string {
+	t.Helper()
 	f, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
