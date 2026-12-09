@@ -53,25 +53,29 @@ func classifyAcquiredRestoreRecords(ctx context.Context, records restoreRecordOb
 	return decision, plan, nil
 }
 
-// recoverIncompleteRestoreFromRecords borrows verified move-compatible
-// storage and its cursor under the caller's storage lock. The returned
-// decision describes the record class; it never permits normal startup.
-func recoverIncompleteRestoreFromRecords(ctx context.Context, storage windows.Handle) (restore.Decision, error) {
+// processRestoreRecords borrows verified move-compatible storage
+// and its cursor under the caller's storage lock. It returns a plan only for
+// a complete candidate whose physical placement has been verified.
+func processRestoreRecords(ctx context.Context, storage windows.Handle) (restore.Decision, *restore.Plan, error) {
 	records, err := acquireHeldRestoreRecords(ctx, storage)
 	if err != nil {
-		return restore.Stop, err
+		return restore.Stop, nil, err
 	}
 	decision, plan, err := classifyAcquiredRestoreRecords(ctx, records)
-	if err != nil || decision != restore.IncompleteCandidate {
-		return decision, err
+	if err != nil {
+		return restore.Stop, nil, err
 	}
-	if _, err := recoverIncompleteRestore(ctx, storage, decision, plan); err != nil {
-		return restore.Stop, err
+	switch decision {
+	case restore.IncompleteCandidate:
+		_, err = recoverIncompleteRestore(ctx, storage, decision, plan)
+		plan = nil
+	case restore.CompleteCandidate:
+		err = checkHeldCompletedRestorePlacement(ctx, storage, decision, plan)
 	}
-	if err := ctx.Err(); err != nil {
-		return restore.Stop, err
+	if err = errors.Join(err, ctx.Err()); err != nil {
+		return restore.Stop, nil, err
 	}
-	return decision, nil
+	return decision, plan, nil
 }
 
 func verifyRestoreRecordParent(parent windows.Handle, directory string) error {
