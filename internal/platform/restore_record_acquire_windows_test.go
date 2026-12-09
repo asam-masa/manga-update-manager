@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestRecoverIncompleteRestoreFromRecords(t *testing.T) {
+func TestProcessRestoreRecords(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
 	path := filepath.Join(base, "storage")
@@ -54,9 +54,9 @@ func TestRecoverIncompleteRestoreFromRecords(t *testing.T) {
 	})
 	check := func(want restore.Decision, cause error) {
 		t.Helper()
-		got, err := recoverIncompleteRestoreFromRecords(ctx, storage)
-		if got != want || !errors.Is(err, cause) {
-			t.Fatalf("decision=%v err=%v, want %v / %v", got, err, want, cause)
+		got, plan, err := processRestoreRecords(ctx, storage)
+		if got != want || (plan != nil) != (want == restore.CompleteCandidate) || !errors.Is(err, cause) {
+			t.Fatalf("decision=%v plan=%v err=%v, want %v / %v", got, plan, err, want, cause)
 		}
 	}
 	write := func(path, body string) {
@@ -83,11 +83,27 @@ func TestRecoverIncompleteRestoreFromRecords(t *testing.T) {
 	write(recordPath, body)
 	completionPath := filepath.Join(active, restore.CompletionName)
 	write(completionPath, fmt.Sprintf(`{"version":1,"restoreId":%q,"planSha256":"%x"}`, restoreID, sha256.Sum256([]byte(body))))
+	check(restore.Stop, errRestoreRecordMismatch)
+	liveDB := filepath.Join(path, "manga.sqlite")
+	stagedDB := filepath.Join(workspace, newName)
+	liveCovers := filepath.Join(path, "covers")
+	if err := os.Rename(stagedDB, liveDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(liveCovers, 0700); err != nil {
+		t.Fatal(err)
+	}
 	check(restore.CompleteCandidate, nil)
 	if data, err := os.ReadFile(oldPath); err != nil || string(data) != "old DB" {
 		t.Fatalf("complete candidate changed old DB: %q / %v", data, err)
 	}
 	if err := os.Remove(completionPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(liveDB, stagedDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(liveCovers); err != nil {
 		t.Fatal(err)
 	}
 	check(restore.IncompleteCandidate, nil)

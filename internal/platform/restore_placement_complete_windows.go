@@ -30,12 +30,16 @@ func CheckRestoreCompletedPlacement(ctx context.Context, directory string, decis
 	if err := verifyRestoreRecordParent(parent, directory); err != nil {
 		return err
 	}
-	if err := checkRestorePlacementTwice(ctx, decision, plan, func(ctx context.Context) (restore.CompletedPlacement, error) {
-		return observeCompletedRestorePlacement(ctx, parent, plan)
-	}); err != nil {
+	if err := checkHeldCompletedRestorePlacement(ctx, parent, decision, plan); err != nil {
 		return err
 	}
 	return verifyRestoreRecordParent(parent, directory)
+}
+
+func checkHeldCompletedRestorePlacement(ctx context.Context, parent windows.Handle, decision restore.Decision, plan *restore.Plan) error {
+	return checkRestorePlacementTwice(ctx, decision, plan, func(ctx context.Context) (restore.CompletedPlacement, error) {
+		return observeCompletedRestorePlacement(ctx, parent, plan)
+	})
 }
 
 func checkRestorePlacementTwice(ctx context.Context, decision restore.Decision, plan *restore.Plan,
