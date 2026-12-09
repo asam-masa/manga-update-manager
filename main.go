@@ -3,7 +3,9 @@ package main
 import (
 	"embed"
 	"os"
+	"runtime"
 
+	"github.com/asam-masa/manga-update-manager/internal/application"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 
 	"github.com/wailsapp/wails/v2"
@@ -15,12 +17,15 @@ import (
 var assets embed.FS
 
 func main() {
-	if err := runApplication(NewApp(), platform.AcquireStorageLock, runDesktop); err != nil {
+	if err := runApplication(NewApp(), platform.AcquireStorageLock, application.RecoverRestoreOnStartup, runDesktop); err != nil {
 		message := startupErrorMessage(err)
 		if noticeErr := platform.ShowStartupError(message); noticeErr != nil {
 			// Do not expose paths or raw OS diagnostics, even if the dialog fails.
 			println(message)
 		}
+		// On unconfirmed restore release, the error owns the lock and SQL
+		// references while the startup message is displayed.
+		runtime.KeepAlive(err)
 		os.Exit(1)
 	}
 }

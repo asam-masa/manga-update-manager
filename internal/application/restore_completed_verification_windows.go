@@ -9,6 +9,31 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 )
 
+// RecoverRestoreOnStartup checks and archives restore records with the storage
+// lock already held. The returned error retains unconfirmed SQL resources.
+func RecoverRestoreOnStartup(ctx context.Context, directory string) error {
+	_, result, err := processRestoreRecovery(ctx, directory)
+	if result.session != nil {
+		return &restoreStartupReleaseError{cause: err, retained: result}
+	}
+	return err
+}
+
+type restoreStartupReleaseError struct {
+	cause    error
+	retained completedRestoreSQLResult
+}
+
+func (e *restoreStartupReleaseError) Error() string {
+	return "restore SQL resources were not confirmed released"
+}
+
+func (e *restoreStartupReleaseError) Unwrap() error { return e.cause }
+
+func (e *restoreStartupReleaseError) RestoreReleaseUnconfirmed() bool {
+	return e.retained.session != nil
+}
+
 // processRestoreRecovery requires the caller's storage lock and returns the
 // SQL owner even on failure. Retain it and the lock on unconfirmed release.
 func processRestoreRecovery(ctx context.Context, directory string) (restore.Decision, completedRestoreSQLResult, error) {

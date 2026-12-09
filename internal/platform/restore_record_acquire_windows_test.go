@@ -105,7 +105,6 @@ func TestProcessRestoreRecords(t *testing.T) {
 			t.Fatalf("called=%v decision=%v err=%v, want %v / %v", called, got, err, want, cause)
 		}
 	}
-	checkAfterVerification(t, func() error { return nil }, restore.CompleteCandidate, nil)
 	t.Run("body changed on the same file", func(t *testing.T) {
 		checkAfterVerification(t, func() error {
 			return os.WriteFile(recordPath, []byte(body+"\n"), 0600)
@@ -146,8 +145,12 @@ func TestProcessRestoreRecords(t *testing.T) {
 	if got := observeRestorePlacement(ctx, storage, "manga.sqlite", restore.PlacementFile); got != old {
 		t.Fatalf("old DB was not restored: got %+v want %+v", got, old)
 	}
-	if data, err := os.ReadFile(recordPath); err != nil || string(data) != body {
+	archivedPlan := filepath.Join(path, "restore-records", "rolled-back", restoreID, restore.PlanName)
+	if data, err := os.ReadFile(archivedPlan); err != nil || string(data) != body {
 		t.Fatalf("plan was not preserved: %q / %v", data, err)
+	}
+	if decision, err := ProcessRestoreRecords(ctx, canonicalPath, nil); decision != restore.NoRecords || err != nil {
+		t.Fatalf("after rollback archive: decision=%v err=%v", decision, err)
 	}
 }
 

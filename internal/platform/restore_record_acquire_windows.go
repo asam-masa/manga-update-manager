@@ -15,8 +15,8 @@ import (
 var errRestoreRecordRelease = errors.New("release restore record acquisition")
 
 // ProcessRestoreRecords requires the caller's storage lock. It retains the
-// verified directory through record processing and the completed DB check.
-// A successful decision does not authorize normal startup.
+// verified directory through record processing, the completed DB check and
+// archival. It returns success only after all of its handles are released.
 func ProcessRestoreRecords(ctx context.Context, directory string, checkComplete func(context.Context, *restore.Plan) error) (decision restore.Decision, err error) {
 	if _, err := coverDirectoryPrefixes(directory); err != nil {
 		return restore.Stop, err
@@ -48,7 +48,7 @@ func ProcessRestoreRecords(ctx context.Context, directory string, checkComplete 
 		}
 	}
 	if decision == restore.CompleteCandidate || decision == restore.IncompleteCandidate {
-		if err := recheckHeldRestoreRecords(ctx, parent, records); err != nil {
+		if _, err := archiveRestoreRecords(ctx, parent, decision, records); err != nil {
 			return restore.Stop, err
 		}
 	}
@@ -129,14 +129,6 @@ func processRestoreRecords(ctx context.Context, storage windows.Handle) (restore
 		return restore.Stop, nil, restoreRecordObservations{}, err
 	}
 	return decision, plan, records, nil
-}
-
-func recheckHeldRestoreRecords(ctx context.Context, parent windows.Handle, expected restoreRecordObservations) error {
-	observed, err := acquireHeldRestoreRecords(ctx, parent)
-	if err != nil {
-		return err
-	}
-	return errors.Join(compareRestoreRecordObservations(expected, observed), ctx.Err())
 }
 
 func compareRestoreRecordObservations(expected, observed restoreRecordObservations) error {
