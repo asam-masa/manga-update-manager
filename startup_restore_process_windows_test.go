@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -29,7 +30,8 @@ const (
 	startupStagedID    = "33333333333333333333333333333333"
 )
 
-func TestStartupRestoreAfterProcessInterruption(t *testing.T) {
+func startupRestoreProcessFixture(t *testing.T) (string, context.Context, func(string) *exec.Cmd) {
+	t.Helper()
 	root := canonicalAppTestDirectory(t)
 	key := rand.Text()
 	if err := os.WriteFile(filepath.Join(root, startupRestoreMark), []byte(key), 0600); err != nil {
@@ -40,13 +42,18 @@ func TestStartupRestoreAfterProcessInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	command := func(mode string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestStartupRestoreProcessHelper$")
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), startupRestoreMode+"="+mode, startupRestoreKey+"="+key)
 		return cmd
 	}
+	return root, ctx, command
+}
+
+func TestStartupRestoreAfterProcessInterruption(t *testing.T) {
+	root, ctx, command := startupRestoreProcessFixture(t)
 	killStartupRestoreChild(t, ctx, command("switch"), "old DB retired", func() {
 		requireStartupRestoreLockHeld(t, root)
 	})
@@ -87,6 +94,61 @@ func TestStartupRestoreAfterProcessInterruption(t *testing.T) {
 	if got, err := os.ReadFile(staged); err != nil || string(got) != "synthetic staged DB" {
 		t.Fatalf("staged DB was not preserved: %v", err)
 	}
+}
+
+func TestStartupKeepsCompletedRestoreAfterProcessInterruption(t *testing.T) {
+	root, ctx, command := startupRestoreProcessFixture(t)
+	killStartupRestoreChild(t, ctx, command("complete-switch"), "completion record written", func() {
+		requireStartupRestoreLockHeld(t, root)
+	})
+	live := filepath.Join(root, "manga.sqlite")
+	retired := filepath.Join(root, "restore-retired", startupRestoreID, "manga.sqlite")
+	archive := filepath.Join(root, "restore-records", "completed", startupRestoreID)
+	active := filepath.Join(root, restore.ActiveDirectory)
+	newID, oldID := startupRestoreIdentity(t, live), startupRestoreIdentity(t, retired)
+	type recordSnapshot struct {
+		name string
+		id   restore.FileIdentity
+		body string
+	}
+	var records []recordSnapshot
+	for _, name := range []string{restore.PlanName, restore.CompletionName} {
+		path := filepath.Join(active, name)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, recordSnapshot{name, startupRestoreIdentity(t, path), string(body)})
+	}
+	checkRecovered := func() {
+		t.Helper()
+		if got := startupRestoreIdentity(t, live); got != newID {
+			t.Fatalf("new DB identity changed: got %+v, want %+v", got, newID)
+		}
+		if got := startupRestoreIdentity(t, retired); got != oldID {
+			t.Fatalf("retired DB identity changed: got %+v, want %+v", got, oldID)
+		}
+		if _, err := os.Lstat(active); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("active records remain or cannot be observed: %v", err)
+		}
+		for _, record := range records {
+			path := filepath.Join(archive, record.name)
+			if got := startupRestoreIdentity(t, path); got != record.id {
+				t.Fatalf("archived %s identity changed: got %+v, want %+v", record.name, got, record.id)
+			}
+			if body, err := os.ReadFile(path); err != nil || string(body) != record.body {
+				t.Fatalf("archived %s contents changed: %v", record.name, err)
+			}
+		}
+	}
+	killStartupRestoreChild(t, ctx, command("recover"), "records archived before DB open", func() {
+		requireStartupRestoreLockHeld(t, root)
+		checkRecovered()
+	})
+	if output, err := command("restart").CombinedOutput(); err != nil {
+		t.Fatalf("restart: %v\n%s", err, output)
+	}
+	checkRecovered()
 }
 
 func requireStartupRestoreLockHeld(t *testing.T, root string) {
@@ -149,8 +211,8 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 		t.Fatal("refusing to operate outside the synthetic fixture")
 	}
 	switch mode {
-	case "switch":
-		interruptStartupRestoreSwitch(t, root)
+	case "switch", "complete-switch":
+		interruptStartupRestoreSwitch(t, root, mode == "complete-switch")
 	case "recover", "restart":
 		app := NewApp()
 		app.dataDirectory = func() (string, error) { return root, nil }
@@ -175,7 +237,7 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 	}
 }
 
-func interruptStartupRestoreSwitch(t *testing.T, root string) {
+func interruptStartupRestoreSwitch(t *testing.T, root string, completed bool) {
 	t.Helper()
 	lock, err := platform.AcquireStorageLock(root)
 	if err != nil {
@@ -183,13 +245,7 @@ func interruptStartupRestoreSwitch(t *testing.T, root string) {
 	}
 	defer lock.Close()
 	live := filepath.Join(root, "manga.sqlite")
-	db, err := storage.Open(context.Background(), live)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	createStartupRestoreDB(t, live)
 	workspace := filepath.Join(root, ".manga-update-backup-db-"+startupWorkspaceID)
 	staged := filepath.Join(workspace, ".manga-update-restore-"+startupStagedID+".partial")
 	retired := filepath.Join(root, "restore-retired", startupRestoreID)
@@ -199,7 +255,9 @@ func interruptStartupRestoreSwitch(t *testing.T, root string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(staged, []byte("synthetic staged DB"), 0600); err != nil {
+	if completed {
+		createStartupRestoreDB(t, staged)
+	} else if err := os.WriteFile(staged, []byte("synthetic staged DB"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	oldID, newID := startupRestoreIdentity(t, live), startupRestoreIdentity(t, staged)
@@ -211,7 +269,32 @@ func interruptStartupRestoreSwitch(t *testing.T, root string) {
 	if err := os.Rename(live, filepath.Join(retired, "manga.sqlite")); err != nil {
 		t.Fatal(err)
 	}
-	pauseStartupRestoreChild(t, "old DB retired")
+	if !completed {
+		pauseStartupRestoreChild(t, "old DB retired")
+		return
+	}
+	if err := os.Mkdir(filepath.Join(root, "covers"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, live); err != nil {
+		t.Fatal(err)
+	}
+	completion := fmt.Sprintf(`{"version":1,"restoreId":%q,"planSha256":"%x"}`, startupRestoreID, sha256.Sum256([]byte(body)))
+	if err := os.WriteFile(filepath.Join(active, restore.CompletionName), []byte(completion), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pauseStartupRestoreChild(t, "completion record written")
+}
+
+func createStartupRestoreDB(t *testing.T, path string) {
+	t.Helper()
+	db, err := storage.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func pauseStartupRestoreChild(t *testing.T, checkpoint string) {
