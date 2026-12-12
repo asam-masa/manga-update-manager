@@ -2,11 +2,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,12 +26,14 @@ import (
 )
 
 const (
-	startupRestoreMode = "MANGA_TEST_STARTUP_RESTORE_MODE"
-	startupRestoreKey  = "MANGA_TEST_STARTUP_RESTORE_KEY"
-	startupRestoreMark = ".synthetic-startup-restore"
-	startupRestoreID   = "11111111111111111111111111111111"
-	startupWorkspaceID = "22222222222222222222222222222222"
-	startupStagedID    = "33333333333333333333333333333333"
+	startupRestoreMode  = "MANGA_TEST_STARTUP_RESTORE_MODE"
+	startupRestoreKey   = "MANGA_TEST_STARTUP_RESTORE_KEY"
+	startupRestoreMark  = ".synthetic-startup-restore"
+	startupRestoreID    = "11111111111111111111111111111111"
+	startupWorkspaceID  = "22222222222222222222222222222222"
+	startupStagedID     = "33333333333333333333333333333333"
+	startupImageID      = "44444444444444444444444444444444"
+	startupImageStageID = "55555555555555555555555555555555"
 )
 
 func startupRestoreProcessFixture(t *testing.T) (string, context.Context, func(string) *exec.Cmd) {
@@ -106,6 +112,12 @@ func TestStartupKeepsCompletedRestoreAfterProcessInterruption(t *testing.T) {
 	archive := filepath.Join(root, "restore-records", "completed", startupRestoreID)
 	active := filepath.Join(root, restore.ActiveDirectory)
 	newID, oldID := startupRestoreIdentity(t, live), startupRestoreIdentity(t, retired)
+	cover := filepath.Join(root, "covers", startupImageID+".png")
+	coverID := startupRestoreIdentity(t, cover)
+	coverBody, err := os.ReadFile(cover)
+	if err != nil {
+		t.Fatal(err)
+	}
 	type recordSnapshot struct {
 		name string
 		id   restore.FileIdentity
@@ -127,6 +139,12 @@ func TestStartupKeepsCompletedRestoreAfterProcessInterruption(t *testing.T) {
 		}
 		if got := startupRestoreIdentity(t, retired); got != oldID {
 			t.Fatalf("retired DB identity changed: got %+v, want %+v", got, oldID)
+		}
+		if got := startupRestoreIdentity(t, cover); got != coverID {
+			t.Fatalf("cover identity changed: got %+v, want %+v", got, coverID)
+		}
+		if body, err := os.ReadFile(cover); err != nil || !bytes.Equal(body, coverBody) {
+			t.Fatalf("cover contents changed: %v", err)
 		}
 		if _, err := os.Lstat(active); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("active records remain or cannot be observed: %v", err)
@@ -261,8 +279,14 @@ func interruptStartupRestoreSwitch(t *testing.T, root string, completed bool) {
 		t.Fatal(err)
 	}
 	oldID, newID := startupRestoreIdentity(t, live), startupRestoreIdentity(t, staged)
-	body := fmt.Sprintf(`{"version":1,"restoreId":%q,"workspaceId":%q,"oldDatabase":{"volumeSerial":%q,"fileId":%q},"oldCovers":null,"newDatabase":{"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}},"newImages":[]}`,
-		startupRestoreID, startupWorkspaceID, oldID.VolumeSerial, oldID.FileID, startupStagedID, newID.VolumeSerial, newID.FileID)
+	var imageRecord string
+	if completed {
+		coverID := createStartupRestoreCover(t, root, staged)
+		imageRecord = fmt.Sprintf(`{"imageId":%q,"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}}`,
+			startupImageID, startupImageStageID, coverID.VolumeSerial, coverID.FileID)
+	}
+	body := fmt.Sprintf(`{"version":1,"restoreId":%q,"workspaceId":%q,"oldDatabase":{"volumeSerial":%q,"fileId":%q},"oldCovers":null,"newDatabase":{"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}},"newImages":[%s]}`,
+		startupRestoreID, startupWorkspaceID, oldID.VolumeSerial, oldID.FileID, startupStagedID, newID.VolumeSerial, newID.FileID, imageRecord)
 	if err := os.WriteFile(filepath.Join(active, restore.PlanName), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -273,9 +297,6 @@ func interruptStartupRestoreSwitch(t *testing.T, root string, completed bool) {
 		pauseStartupRestoreChild(t, "old DB retired")
 		return
 	}
-	if err := os.Mkdir(filepath.Join(root, "covers"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Rename(staged, live); err != nil {
 		t.Fatal(err)
 	}
@@ -284,6 +305,34 @@ func interruptStartupRestoreSwitch(t *testing.T, root string, completed bool) {
 		t.Fatal(err)
 	}
 	pauseStartupRestoreChild(t, "completion record written")
+}
+
+func createStartupRestoreCover(t *testing.T, root, databasePath string) restore.FileIdentity {
+	t.Helper()
+	covers := filepath.Join(root, "covers")
+	if err := os.Mkdir(covers, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var pngBody bytes.Buffer
+	if err := png.Encode(&pngBody, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(covers, startupImageID+".png")
+	if err := os.WriteFile(path, pngBody.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := startupRestoreIdentity(t, path)
+	digest := sha256.Sum256(pngBody.Bytes())
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO managed_covers(id,state,volume_serial,file_id,byte_size,sha256) VALUES (?,'ready',?,?,?,?)`,
+		startupImageID, id.VolumeSerial, id.FileID, pngBody.Len(), digest[:])
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func createStartupRestoreDB(t *testing.T, path string) {
