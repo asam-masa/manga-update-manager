@@ -22,6 +22,9 @@ type PreparedRestoreSQLUse struct {
 func (p *PreparedRestore) BeginSQLUse() (*PreparedRestoreSQLUse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.planMayBePublished {
+		return nil, ErrPreparedRestorePlanMayBePublished
+	}
 	if p.cleanupStarted {
 		return nil, ErrPreparedRestoreCleanupStarted
 	}

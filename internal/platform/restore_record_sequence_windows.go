@@ -10,9 +10,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type restoreRecordSequenceResult struct {
+type RestoreRecordSequenceResult struct {
 	plan       restoreRecordPublication
 	completion restoreRecordPublication
+}
+
+// MayHavePublishedPlan reports when the prepared objects referenced by a
+// possibly published plan must be preserved for recovery.
+func (r RestoreRecordSequenceResult) MayHavePublishedPlan() bool {
+	return r.plan == restoreRecordPublished || r.plan == restoreRecordPublicationUnknown
 }
 
 type restoreRecordSequenceOps struct {
@@ -22,25 +28,25 @@ type restoreRecordSequenceOps struct {
 	close    func(windows.Handle) error
 }
 
-// publishRestoreRecordSequence requires the caller to retain the storage
+// PublishRestoreRecordSequence requires the caller to retain the storage
 // instance lock. switchAndVerify returns success only after switch and
 // placement verification are complete. The record region is preserved on
 // every outcome; the caller must check the returned error as well as states.
-func publishRestoreRecordSequence(ctx context.Context, directory string, plan restore.Plan,
-	switchAndVerify func(context.Context) error) (restoreRecordSequenceResult, error) {
+func PublishRestoreRecordSequence(ctx context.Context, directory string, plan restore.Plan,
+	switchAndVerify func(context.Context) error) (RestoreRecordSequenceResult, error) {
 	if err := ctx.Err(); err != nil {
-		return restoreRecordSequenceResult{}, err
+		return RestoreRecordSequenceResult{}, err
 	}
 	planBytes, completion, err := restore.EncodeRecordPair(plan)
 	if err != nil {
-		return restoreRecordSequenceResult{}, err
+		return RestoreRecordSequenceResult{}, err
 	}
 	return publishRestoreRecordSequenceWithOps(ctx, directory, planBytes, completion, switchAndVerify,
 		restoreRecordSequenceOps{createRestoreRecordDirectory, publishRestoreRecord, holdPublishedRestorePlan, windows.CloseHandle})
 }
 
 func publishRestoreRecordSequenceWithOps(ctx context.Context, directory string, plan, completion []byte,
-	switchAndVerify func(context.Context) error, ops restoreRecordSequenceOps) (result restoreRecordSequenceResult, err error) {
+	switchAndVerify func(context.Context) error, ops restoreRecordSequenceOps) (result RestoreRecordSequenceResult, err error) {
 	if switchAndVerify == nil {
 		return result, errors.New("missing restore switch and verification operation")
 	}

@@ -237,6 +237,65 @@ func TestBuildRestorePlanUsesPreparedStorage(t *testing.T) {
 	}
 }
 
+func TestPublishPreparedRestorePlanStopsAfterSwitchFailure(t *testing.T) {
+	ctx := context.Background()
+	fixture := newRestoreFixture(t)
+	lock, err := platform.AcquireStorageLock(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if err := os.WriteFile(filepath.Join(fixture.root, "manga.sqlite"), []byte("synthetic database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRestore(ctx, fixture.source, fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release the isolated fixture after checking that ordinary cleanup refuses.
+	t.Cleanup(func() {
+		if _, err := prepared.preparation.Cleanup(nil); err != nil {
+			t.Error(err)
+		}
+	})
+	active := filepath.Join(fixture.root, restore.ActiveDirectory)
+	if err := os.Mkdir(active, 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := prepared.publishPlanAndSwitch(ctx, fixture.root, func(context.Context, restore.Plan) error {
+		t.Fatal("record directory collision reached switch callback")
+		return nil
+	})
+	if !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || result.MayHavePublishedPlan() {
+		t.Fatalf("record directory collision: result=%+v err=%v", result, err)
+	}
+	if err := os.Remove(active); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("synthetic switch failure")
+	calls := 0
+	result, err = prepared.publishPlanAndSwitch(ctx, fixture.root, func(ctx context.Context, planned restore.Plan) error {
+		calls++
+		decision, published, err := platform.ClassifyRestoreRecords(ctx, fixture.root)
+		if err != nil || decision != restore.IncompleteCandidate || !reflect.DeepEqual(published, &planned) {
+			t.Fatalf("records before switch: decision=%v plan=%+v err=%v", decision, published, err)
+		}
+		return failure
+	})
+	if calls != 1 || !result.MayHavePublishedPlan() || !errors.Is(err, failure) {
+		t.Fatalf("switch failure: calls=%d result=%+v err=%v", calls, result, err)
+	}
+	if decision, _, err := platform.ClassifyRestoreRecords(ctx, fixture.root); err != nil || decision != restore.IncompleteCandidate {
+		t.Fatalf("records after switch failure: decision=%v err=%v", decision, err)
+	}
+	if _, err := prepared.Cleanup(nil); !errors.Is(err, ErrPreparedRestorePlanMayBePublished) {
+		t.Fatalf("cleanup after plan publication: %v", err)
+	}
+	if _, err := prepared.BeginSQLUse(); !errors.Is(err, ErrPreparedRestorePlanMayBePublished) {
+		t.Fatalf("SQL use after plan publication: %v", err)
+	}
+}
+
 type shortRestoreWriter struct{ io.Writer }
 
 func (w shortRestoreWriter) Write(b []byte) (int, error) { return w.Writer.Write(b[:len(b)-1]) }
