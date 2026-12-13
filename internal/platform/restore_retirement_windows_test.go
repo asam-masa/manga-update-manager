@@ -8,8 +8,78 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"golang.org/x/sys/windows"
 )
+
+func TestRetireRestoreDatabase(t *testing.T) {
+	for _, mode := range []string{"move", "occupied", "wrong identity", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			directory, storage := holdRestoreArchiveTestStorage(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			const dbName = "manga.sqlite"
+			live := filepath.Join(directory, dbName)
+			if err := os.WriteFile(live, []byte("old database"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			original := observeRestorePlacement(ctx, storage, dbName, restore.PlacementFile)
+			if original.State != restore.Present || original.Err != nil {
+				t.Fatal(original)
+			}
+			id := strings.Repeat("a", 32)
+			retirement, err := prepareRestoreRetirement(ctx, storage, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := retirement.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			target := filepath.Join(directory, "restore-retired", id, dbName)
+			expected := original.Identity
+			var cause error
+			switch mode {
+			case "occupied":
+				if err := os.WriteFile(target, []byte("unrelated file"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				cause = restore.ErrIncompletePlacement
+			case "wrong identity":
+				expected.FileID = strings.Repeat("0", 32)
+				cause = restore.ErrIncompletePlacement
+			case "cancelled":
+				cancel()
+				cause = context.Canceled
+			}
+			result, err := retireRestoreDatabase(ctx, storage, retirement.handle, expected)
+			if result.attempted != (cause == nil) || result.confirmed != (cause == nil) || !errors.Is(err, cause) {
+				t.Fatalf("retirement: result=%+v err=%v", result, err)
+			}
+			path := live
+			if cause == nil {
+				path = target
+				if got := observeRestorePlacement(context.Background(), retirement.handle, dbName, restore.PlacementFile); got != original {
+					t.Fatalf("retired DB identity: got %+v want %+v", got, original)
+				}
+				if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("live DB remains or could not be observed: %v", err)
+				}
+			} else if got := observeRestorePlacement(context.Background(), storage, dbName, restore.PlacementFile); got != original {
+				t.Fatalf("live DB identity changed: got %+v want %+v", got, original)
+			}
+			if body, err := os.ReadFile(path); err != nil || string(body) != "old database" {
+				t.Fatalf("old DB contents changed: %q %v", body, err)
+			}
+			if mode == "occupied" {
+				if body, err := os.ReadFile(target); err != nil || string(body) != "unrelated file" {
+					t.Fatalf("occupied target changed: %q %v", body, err)
+				}
+			}
+		})
+	}
+}
 
 func TestPrepareRestoreRetirementDoesNotReuseRestoreID(t *testing.T) {
 	directory, storage := holdRestoreArchiveTestStorage(t)

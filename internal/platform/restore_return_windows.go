@@ -92,27 +92,45 @@ func restoreOriginalObject(ctx context.Context, storage windows.Handle, restoreI
 		}
 		err = errors.Join(err, closeErr, ctx.Err())
 	}()
-	live := observeRestorePlacement(ctx, storage, held.name, held.kind)
-	if live.State != restore.Absent || live.Err != nil {
-		return result, fmt.Errorf("confirm original %s destination absent: %w", held.name, errors.Join(restore.ErrIncompletePlacement, live.Err))
+	object := held.object
+	held.object = 0
+	return moveHeldRestoreOriginal(ctx, held.directory, storage, object, held.name, held.kind, candidate.identity)
+}
+
+// moveHeldRestoreOriginal consumes the source handle and borrows both parent
+// handles under the storage lock. A confirmed placement never clears an error.
+func moveHeldRestoreOriginal(ctx context.Context, source, destination, object windows.Handle, name string,
+	kind restore.PlacementKind, identity restore.FileIdentity) (result restoreFileMoveResult, err error) {
+	defer func() {
+		if object != 0 {
+			err = errors.Join(err, closeRestorePlacementChild(object))
+		}
+		err = errors.Join(err, ctx.Err())
+	}()
+	target := observeRestorePlacement(ctx, destination, name, kind)
+	if target.State != restore.Absent || target.Err != nil {
+		return result, fmt.Errorf("confirm original %s destination absent: %w", name, errors.Join(restore.ErrIncompletePlacement, target.Err))
+	}
+	if err := checkRestoreRecordChild(destination, true); err != nil {
+		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 	result.attempted = true
-	moveErr := renameHeldRestoreObjectNoReplace(held.object, storage, held.name)
-	closeErr := closeRestorePlacementChild(held.object)
-	held.object = 0
+	moveErr := renameHeldRestoreObjectNoReplace(object, destination, name)
+	closeErr := closeRestorePlacementChild(object)
+	object = 0
 	if closeErr != nil {
 		return result, errors.Join(moveErr, closeErr)
 	}
 	checkContext := context.WithoutCancel(ctx)
 	for range 2 {
-		restored := observeRestorePlacement(checkContext, storage, held.name, held.kind)
-		retired := observeRestorePlacement(checkContext, held.directory, held.name, held.kind)
-		if restored.Err != nil || retired.Err != nil || restored.State != restore.Present ||
-			restored.Identity != candidate.identity || retired.State != restore.Absent {
-			return result, fmt.Errorf("confirm original %s return: %w", held.name, errors.Join(restore.ErrIncompletePlacement, moveErr, restored.Err, retired.Err))
+		moved := observeRestorePlacement(checkContext, destination, name, kind)
+		left := observeRestorePlacement(checkContext, source, name, kind)
+		if moved.Err != nil || left.Err != nil || moved.State != restore.Present ||
+			moved.Identity != identity || left.State != restore.Absent {
+			return result, fmt.Errorf("confirm original %s move: %w", name, errors.Join(restore.ErrIncompletePlacement, moveErr, moved.Err, left.Err))
 		}
 	}
 	result.confirmed = true
