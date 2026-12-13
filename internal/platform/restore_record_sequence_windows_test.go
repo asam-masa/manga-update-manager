@@ -48,7 +48,7 @@ func TestPublishRestoreRecordSequence(t *testing.T) {
 			}
 			invalid := *parsed
 			invalid.NewDatabase.Identity = invalid.OldDatabase
-			_, err = publishRestoreRecordSequence(context.Background(), directory, invalid, func(context.Context) error {
+			_, err = PublishRestoreRecordSequence(context.Background(), directory, invalid, func(context.Context) error {
 				t.Fatal("invalid plan reached the switch callback")
 				return nil
 			})
@@ -58,7 +58,7 @@ func TestPublishRestoreRecordSequence(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(directory, restore.ActiveDirectory)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("invalid plan created a record directory or absence is unconfirmed: %v", err)
 			}
-			result, err := publishRestoreRecordSequence(context.Background(), directory, *parsed, func(ctx context.Context) error {
+			result, err := PublishRestoreRecordSequence(context.Background(), directory, *parsed, func(ctx context.Context) error {
 				decision, _, err := ClassifyRestoreRecords(ctx, directory)
 				if decision != restore.IncompleteCandidate || err != nil {
 					t.Fatalf("before switch: decision=%v err=%v", decision, err)

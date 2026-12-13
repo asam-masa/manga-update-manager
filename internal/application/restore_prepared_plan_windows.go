@@ -30,6 +30,36 @@ func (p *PreparedRestore) observePlanFiles(ctx context.Context) (preparedRestore
 func (p *PreparedRestore) buildPlan(ctx context.Context, directory string) (restore.Plan, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.buildPlanLocked(ctx, directory)
+}
+
+// publishPlanAndSwitch requires the same storage lock and quiescent normal
+// use as buildPlan. The callback must not re-enter the PreparedRestore owner.
+// It may return nil only after verifying the completed switch.
+func (p *PreparedRestore) publishPlanAndSwitch(ctx context.Context, directory string,
+	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
+	if switchAndVerify == nil {
+		return platform.RestoreRecordSequenceResult{}, errors.New("missing restore switch and verification operation")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	plan, err := p.buildPlanLocked(ctx, directory)
+	if err != nil {
+		return platform.RestoreRecordSequenceResult{}, err
+	}
+	result, err := platform.PublishRestoreRecordSequence(ctx, directory, plan, func(ctx context.Context) error {
+		// Set before invoking the callback so a panic cannot re-enable
+		// preparation cleanup after the plan is published.
+		p.planMayBePublished = true
+		return switchAndVerify(ctx, plan)
+	})
+	if result.MayHavePublishedPlan() {
+		p.planMayBePublished = true
+	}
+	return result, err
+}
+
+func (p *PreparedRestore) buildPlanLocked(ctx context.Context, directory string) (restore.Plan, error) {
 	files, err := p.observePlanFilesLocked(ctx)
 	if err != nil {
 		return restore.Plan{}, err
@@ -54,6 +84,9 @@ func (p *PreparedRestore) buildPlan(ctx context.Context, directory string) (rest
 }
 
 func (p *PreparedRestore) observePlanFilesLocked(ctx context.Context) (preparedRestorePlanFiles, error) {
+	if p.planMayBePublished {
+		return preparedRestorePlanFiles{}, ErrPreparedRestorePlanMayBePublished
+	}
 	if p.cleanupStarted {
 		return preparedRestorePlanFiles{}, ErrPreparedRestoreCleanupStarted
 	}

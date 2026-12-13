@@ -14,6 +14,7 @@ import (
 )
 
 var ErrRestorePrepare = errors.New("restore preparation failed")
+var ErrPreparedRestorePlanMayBePublished = errors.New("prepared restore is retained for a possibly published plan")
 
 type RestorePrepareError struct {
 	OriginalErr   error
@@ -43,12 +44,13 @@ type PreparedRestore struct {
 	manifest    backup.Manifest
 	files       []PreparedRestoreFile
 
-	mu             sync.Mutex
-	sqlUse         *PreparedRestoreSQLUse
-	sqlReleaseErr  error
-	retainedSQL    *restoreSQLSession
-	cleanupStarted bool
-	cleanup        func(error) (platform.RestorePreparationCleanupResult, error)
+	mu                 sync.Mutex
+	sqlUse             *PreparedRestoreSQLUse
+	sqlReleaseErr      error
+	retainedSQL        *restoreSQLSession
+	cleanupStarted     bool
+	planMayBePublished bool
+	cleanup            func(error) (platform.RestorePreparationCleanupResult, error)
 }
 
 func (p *PreparedRestore) Manifest() backup.Manifest {
@@ -62,6 +64,9 @@ func (p *PreparedRestore) Files() []PreparedRestoreFile { return slices.Clone(p.
 func (p *PreparedRestore) Cleanup(originalErr error) (platform.RestorePreparationCleanupResult, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.planMayBePublished {
+		return platform.RestorePreparationCleanupResult{}, ErrPreparedRestorePlanMayBePublished
+	}
 	if p.sqlUse != nil {
 		return platform.RestorePreparationCleanupResult{}, ErrPreparedRestoreSQLInUse
 	}
