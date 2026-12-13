@@ -26,9 +26,16 @@ type restoreRecordSequenceOps struct {
 // instance lock. switchAndVerify returns success only after switch and
 // placement verification are complete. The record region is preserved on
 // every outcome; the caller must check the returned error as well as states.
-func publishRestoreRecordSequence(ctx context.Context, directory string, plan, completion []byte,
+func publishRestoreRecordSequence(ctx context.Context, directory string, plan restore.Plan,
 	switchAndVerify func(context.Context) error) (restoreRecordSequenceResult, error) {
-	return publishRestoreRecordSequenceWithOps(ctx, directory, plan, completion, switchAndVerify,
+	if err := ctx.Err(); err != nil {
+		return restoreRecordSequenceResult{}, err
+	}
+	planBytes, completion, err := restore.EncodeRecordPair(plan)
+	if err != nil {
+		return restoreRecordSequenceResult{}, err
+	}
+	return publishRestoreRecordSequenceWithOps(ctx, directory, planBytes, completion, switchAndVerify,
 		restoreRecordSequenceOps{createRestoreRecordDirectory, publishRestoreRecord, holdPublishedRestorePlan, windows.CloseHandle})
 }
 

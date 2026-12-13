@@ -53,25 +53,58 @@ const (
 )
 
 type FileIdentity struct {
-	VolumeSerial, FileID string
+	VolumeSerial string `json:"volumeSerial"`
+	FileID       string `json:"fileId"`
 }
 
 type StagedFile struct {
-	StagedID string
-	Identity FileIdentity
+	StagedID string       `json:"stagedId"`
+	Identity FileIdentity `json:"identity"`
 }
 
 type StagedImage struct {
-	ImageID string
+	ImageID string `json:"imageId"`
 	StagedFile
 }
 
 type Plan struct {
-	RestoreID, WorkspaceID string
-	OldDatabase            FileIdentity
-	OldCovers              *FileIdentity
-	NewDatabase            StagedFile
-	NewImages              []StagedImage
+	RestoreID   string        `json:"restoreId"`
+	WorkspaceID string        `json:"workspaceId"`
+	OldDatabase FileIdentity  `json:"oldDatabase"`
+	OldCovers   *FileIdentity `json:"oldCovers"`
+	NewDatabase StagedFile    `json:"newDatabase"`
+	NewImages   []StagedImage `json:"newImages"`
+}
+
+// EncodeRecordPair returns the version-1 plan and its matching completion
+// bytes. A caller may publish completion only after the switch is verified.
+func EncodeRecordPair(plan Plan) (planBytes, completionBytes []byte, err error) {
+	if len(plan.NewImages) > backup.MaxImages {
+		return nil, nil, ErrInvalidRecord
+	}
+	if plan.NewImages == nil {
+		plan.NewImages = []StagedImage{}
+	}
+	planBytes, err = json.Marshal(struct {
+		Version int `json:"version"`
+		Plan
+	}{1, plan})
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := decodePlan(planBytes); err != nil {
+		return nil, nil, fmt.Errorf("restore plan: %w", err)
+	}
+	digest := sha256.Sum256(planBytes)
+	completionBytes, err = json.Marshal(struct {
+		Version    int    `json:"version"`
+		RestoreID  string `json:"restoreId"`
+		PlanSHA256 string `json:"planSha256"`
+	}{1, plan.RestoreID, hex.EncodeToString(digest[:])})
+	if err != nil {
+		return nil, nil, err
+	}
+	return planBytes, completionBytes, nil
 }
 
 // Classify consumes observations, including the presence of an unpublished
