@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -129,12 +130,36 @@ func TestPrepareRestoreNativeOwnership(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	observed, err := p.observePlanFiles(context.Background())
+	if err != nil || len(observed.images) != 1 || observed.images[0].ImageID != f.manifest.Images[0].ID {
+		t.Fatalf("plan files: %+v, %v", observed, err)
+	}
+	for i, staged := range []struct{ name, volume, id string }{
+		{observed.database.StagedID, observed.database.Identity.VolumeSerial, observed.database.Identity.FileID},
+		{observed.images[0].StagedID, observed.images[0].Identity.VolumeSerial, observed.images[0].Identity.FileID},
+	} {
+		retained := files[i].Reader.(restorePreparedReader).file
+		identity := retained.Identity()
+		if filepath.Base(retained.Path()) != ".manga-update-restore-"+staged.name+".partial" ||
+			filepath.Base(filepath.Dir(retained.Path())) != ".manga-update-backup-db-"+observed.workspaceID ||
+			staged.volume != fmt.Sprintf("%016x", identity.VolumeSerial) || staged.id != fmt.Sprintf("%x", identity.FileID) {
+			t.Fatalf("wrong retained file for plan entry %d: %+v", i, staged)
+		}
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.observePlanFiles(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled observation: %v", err)
+	}
 	sqlUse, err := p.BeginSQLUse()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Cleanup(nil); !errors.Is(err, ErrPreparedRestoreSQLInUse) {
 		t.Fatal(err)
+	}
+	if _, err := p.observePlanFiles(context.Background()); !errors.Is(err, ErrPreparedRestoreSQLInUse) {
+		t.Fatalf("observation during SQL use: %v", err)
 	}
 	got := make([]byte, len(f.bodies[f.manifest.Database.Path]))
 	if _, err := p.Files()[0].Reader.ReadAt(got, 0); err != nil || !bytes.Equal(got, f.bodies[f.manifest.Database.Path]) {
@@ -154,6 +179,9 @@ func TestPrepareRestoreNativeOwnership(t *testing.T) {
 	}
 	if _, err := p.Files()[0].Reader.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
 		t.Fatal(err)
+	}
+	if _, err := p.observePlanFiles(context.Background()); !errors.Is(err, ErrPreparedRestoreCleanupStarted) {
+		t.Fatalf("observation after cleanup: %v", err)
 	}
 	again, err := p.Cleanup(nil)
 	if !errors.Is(err, platform.ErrRestorePreparationCleanupAttempted) || !reflect.DeepEqual(again, cleanup) {
