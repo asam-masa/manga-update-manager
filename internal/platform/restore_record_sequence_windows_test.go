@@ -40,14 +40,36 @@ func TestPublishRestoreRecordSequence(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			plan, completion := restoreRecordSequenceFixture()
-			result, err := publishRestoreRecordSequence(context.Background(), directory, plan, completion, func(ctx context.Context) error {
+			plan, _ := restoreRecordSequenceFixture()
+			initialDecision, parsed, err := restore.Classify(restore.Observation{State: restore.Present, Bytes: plan},
+				restore.Observation{State: restore.Absent}, restore.Absent)
+			if initialDecision != restore.IncompleteCandidate || err != nil {
+				t.Fatalf("fixture: decision=%v err=%v", initialDecision, err)
+			}
+			invalid := *parsed
+			invalid.NewDatabase.Identity = invalid.OldDatabase
+			_, err = publishRestoreRecordSequence(context.Background(), directory, invalid, func(context.Context) error {
+				t.Fatal("invalid plan reached the switch callback")
+				return nil
+			})
+			if !errors.Is(err, restore.ErrInvalidRecord) {
+				t.Fatalf("invalid plan: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(directory, restore.ActiveDirectory)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid plan created a record directory or absence is unconfirmed: %v", err)
+			}
+			result, err := publishRestoreRecordSequence(context.Background(), directory, *parsed, func(ctx context.Context) error {
 				decision, _, err := ClassifyRestoreRecords(ctx, directory)
 				if decision != restore.IncompleteCandidate || err != nil {
 					t.Fatalf("before switch: decision=%v err=%v", decision, err)
 				}
 				if changePlan {
-					return os.WriteFile(filepath.Join(directory, restore.ActiveDirectory, restore.PlanName), append(plan, ' '), 0600)
+					path := filepath.Join(directory, restore.ActiveDirectory, restore.PlanName)
+					published, err := os.ReadFile(path)
+					if err != nil {
+						return err
+					}
+					return os.WriteFile(path, append(published, ' '), 0600)
 				}
 				return nil
 			})

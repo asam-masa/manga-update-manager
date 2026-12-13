@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -24,6 +25,45 @@ func observed(data string) Observation { return Observation{State: Present, Byte
 
 func completionFor(plan string) string {
 	return fmt.Sprintf(`{"version":1,"restoreId":"11111111111111111111111111111111","planSha256":"%x"}`, sha256.Sum256([]byte(plan)))
+}
+
+func TestEncodeRecordPair(t *testing.T) {
+	plan, err := decodePlan([]byte(examplePlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, withImage := range []bool{false, true} {
+		input := *plan
+		input.NewImages = nil
+		want := *plan
+		if withImage {
+			oldCovers := FileIdentity{"0011223344556677", strings.Repeat("6", 32)}
+			input.OldCovers = &oldCovers
+			input.NewImages = []StagedImage{{
+				ImageID: strings.Repeat("7", 32),
+				StagedFile: StagedFile{StagedID: strings.Repeat("8", 32),
+					Identity: FileIdentity{"0011223344556677", strings.Repeat("9", 32)}},
+			}}
+			want = input
+		}
+		planBytes, completion, err := EncodeRecordPair(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, got, err := Classify(Observation{State: Present, Bytes: planBytes}, Observation{State: Present, Bytes: completion}, Absent)
+		if err != nil || decision != CompleteCandidate || !reflect.DeepEqual(got, &want) {
+			t.Fatalf("round trip: decision=%v plan=%+v err=%v", decision, got, err)
+		}
+		modified := append(planBytes, ' ')
+		decision, _, err = Classify(Observation{State: Present, Bytes: modified}, Observation{State: Present, Bytes: completion}, Absent)
+		if decision != Stop || !errors.Is(err, ErrRecordPairMismatch) {
+			t.Fatalf("changed plan accepted: decision=%v err=%v", decision, err)
+		}
+	}
+	plan.NewDatabase.Identity = plan.OldDatabase
+	if body, completion, err := EncodeRecordPair(*plan); body != nil || completion != nil || !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("invalid plan: plan=%q completion=%q err=%v", body, completion, err)
+	}
 }
 
 func TestClassifyRecoveryRecords(t *testing.T) {
