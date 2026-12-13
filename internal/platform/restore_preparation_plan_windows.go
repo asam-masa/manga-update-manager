@@ -10,6 +10,47 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 )
 
+// ObservePlanOriginals observes the current objects through the storage parent
+// already retained by the preparation. The caller holds the storage instance
+// lock for directory and must close normal DB connections before observing.
+func (p *RestorePreparation) ObservePlanOriginals(ctx context.Context, directory string) (restore.FileIdentity, *restore.FileIdentity, error) {
+	if p == nil {
+		return restore.FileIdentity{}, nil, os.ErrClosed
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	work := p.work
+	if p.finished || work == nil {
+		return restore.FileIdentity{}, nil, os.ErrClosed
+	}
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	if work.closed || directory != filepath.Dir(work.Path()) {
+		return restore.FileIdentity{}, nil, ErrBackupWorkDirectoryIdentity
+	}
+	guard, ok := work.parent.(*BackupDirectoryGuard)
+	if !ok || guard == nil {
+		return restore.FileIdentity{}, nil, ErrBackupWorkDirectoryIdentity
+	}
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if guard.closed || len(guard.handles) == 0 {
+		return restore.FileIdentity{}, nil, os.ErrClosed
+	}
+	storage := guard.handles[len(guard.handles)-1]
+	if err := verifyRestoreRecordParent(storage, directory); err != nil {
+		return restore.FileIdentity{}, nil, err
+	}
+	originals, err := observeRestorePlanOriginals(ctx, storage)
+	if err != nil {
+		return restore.FileIdentity{}, nil, err
+	}
+	if err := errors.Join(verifyRestoreRecordParent(storage, directory), ctx.Err()); err != nil {
+		return restore.FileIdentity{}, nil, err
+	}
+	return originals.database, originals.covers, nil
+}
+
 // ObservePlanFiles returns a workspace ID and staged files in creation order.
 // The observations are valid only for the retained preparation and do not
 // grant permission to move files or reuse the owner after cleanup.

@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 
@@ -20,6 +22,38 @@ type preparedRestorePlanFiles struct {
 func (p *PreparedRestore) observePlanFiles(ctx context.Context) (preparedRestorePlanFiles, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.observePlanFilesLocked(ctx)
+}
+
+// buildPlan requires the caller to keep the same storage lock and stop normal
+// DB/file activity. It returns observations, not permission to move files.
+func (p *PreparedRestore) buildPlan(ctx context.Context, directory string) (restore.Plan, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	files, err := p.observePlanFilesLocked(ctx)
+	if err != nil {
+		return restore.Plan{}, err
+	}
+	oldDatabase, oldCovers, err := p.preparation.ObservePlanOriginals(ctx, directory)
+	if err != nil {
+		return restore.Plan{}, err
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return restore.Plan{}, err
+	}
+	plan := restore.Plan{
+		RestoreID: hex.EncodeToString(id[:]), WorkspaceID: files.workspaceID,
+		OldDatabase: oldDatabase, OldCovers: oldCovers, NewDatabase: files.database, NewImages: files.images,
+	}
+	_, _, err = restore.EncodeRecordPair(plan)
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		return restore.Plan{}, err
+	}
+	return plan, nil
+}
+
+func (p *PreparedRestore) observePlanFilesLocked(ctx context.Context) (preparedRestorePlanFiles, error) {
 	if p.cleanupStarted {
 		return preparedRestorePlanFiles{}, ErrPreparedRestoreCleanupStarted
 	}

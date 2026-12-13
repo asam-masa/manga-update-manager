@@ -17,6 +17,7 @@ import (
 
 	"github.com/asam-masa/manga-update-manager/internal/backup"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
+	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"golang.org/x/sys/windows"
 )
 
@@ -188,6 +189,52 @@ func TestPrepareRestoreNativeOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.assertProtected(t)
+}
+
+func TestBuildRestorePlanUsesPreparedStorage(t *testing.T) {
+	ctx := context.Background()
+	fixture := newRestoreFixture(t)
+	lock, err := platform.AcquireStorageLock(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	oldDB := filepath.Join(fixture.root, "manga.sqlite")
+	if err := os.WriteFile(oldDB, []byte("synthetic old database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	covers := filepath.Join(fixture.root, "covers")
+	if err := os.Mkdir(covers, 0700); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRestore(ctx, fixture.source, fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := prepared.Cleanup(nil); err != nil {
+			t.Error(err)
+		}
+	})
+	staged, err := prepared.observePlanFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := prepared.buildPlan(ctx, fixture.root)
+	if err != nil || plan.OldDatabase != completedSQLTestIdentity(t, oldDB) ||
+		plan.OldCovers == nil || *plan.OldCovers != completedSQLTestIdentity(t, covers) ||
+		plan.WorkspaceID != staged.workspaceID || plan.NewDatabase != staged.database || !reflect.DeepEqual(plan.NewImages, staged.images) {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+	other := canonicalCompletedSQLTestDirectory(t)
+	otherLock, err := platform.AcquireStorageLock(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = otherLock.Close() })
+	if got, err := prepared.buildPlan(ctx, other); !reflect.DeepEqual(got, restore.Plan{}) || !errors.Is(err, platform.ErrBackupWorkDirectoryIdentity) {
+		t.Fatalf("other storage: plan=%+v err=%v", got, err)
+	}
 }
 
 type shortRestoreWriter struct{ io.Writer }
