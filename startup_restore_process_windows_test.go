@@ -262,6 +262,51 @@ func TestStartupKeepsCompletedRestoreAfterProcessInterruption(t *testing.T) {
 	checkRecovered()
 }
 
+func TestStartupStopsOnDamagedRestoreCompletion(t *testing.T) {
+	root, ctx, command := startupRestoreProcessFixture(t)
+	killStartupRestoreChild(t, ctx, command("complete-switch"), "completion record written", func() {
+		requireStartupRestoreLockHeld(t, root)
+	})
+	active := filepath.Join(root, restore.ActiveDirectory)
+	completion := filepath.Join(active, restore.CompletionName)
+	if err := os.WriteFile(completion, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	type snapshot struct {
+		path string
+		id   restore.FileIdentity
+		body []byte
+	}
+	var originals []snapshot
+	for _, path := range []string{
+		filepath.Join(root, "manga.sqlite"),
+		filepath.Join(root, "restore-retired", startupRestoreID, "manga.sqlite"),
+		filepath.Join(root, "covers", startupImageID+".png"),
+		filepath.Join(active, restore.PlanName),
+		completion,
+	} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		originals = append(originals, snapshot{path, startupRestoreIdentity(t, path), body})
+	}
+	if output, err := command("reject-damaged-completion").CombinedOutput(); err != nil {
+		t.Fatalf("startup rejection: %v\n%s", err, output)
+	}
+	for _, file := range originals {
+		if got := startupRestoreIdentity(t, file.path); got != file.id {
+			t.Fatalf("%s changed identity: got %+v, want %+v", file.path, got, file.id)
+		}
+		if body, err := os.ReadFile(file.path); err != nil || !bytes.Equal(body, file.body) {
+			t.Fatalf("%s changed contents: %v", file.path, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "restore-records")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("archive root appeared or could not be observed: %v", err)
+	}
+}
+
 func requireStartupRestoreLockHeld(t *testing.T, root string) {
 	t.Helper()
 	lock, err := platform.AcquireStorageLock(root)
@@ -324,10 +369,13 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 	switch mode {
 	case "switch", "complete-switch", "image-switch", "database-switch":
 		interruptStartupRestoreSwitch(t, root, mode)
-	case "recover", "restart":
+	case "recover", "restart", "reject-damaged-completion":
 		app := NewApp()
 		app.dataDirectory = func() (string, error) { return root, nil }
 		err := runApplication(app, platform.AcquireStorageLock, application.RecoverRestoreOnStartup, func(app *App) error {
+			if mode == "reject-damaged-completion" {
+				t.Fatal("normal startup ran with a damaged completion record")
+			}
 			if mode == "recover" {
 				if app.store != nil {
 					t.Fatal("normal DB was opened before the checkpoint")
@@ -340,6 +388,13 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 			}
 			return nil
 		})
+		if mode == "reject-damaged-completion" {
+			var stopped *startupRestoreError
+			if !errors.As(err, &stopped) || !errors.Is(err, restore.ErrInvalidRecord) {
+				t.Fatalf("expected startup to stop on invalid restore record: %v", err)
+			}
+			return
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
