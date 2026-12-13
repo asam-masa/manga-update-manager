@@ -62,6 +62,9 @@ func startupRestoreProcessFixture(t *testing.T) (string, context.Context, func(s
 func TestStartupRestoreAfterProcessInterruption(t *testing.T) {
 	t.Run("database only", func(t *testing.T) { verifyStartupRestoreRollback(t, "switch", "old DB retired") })
 	t.Run("with covers", func(t *testing.T) { verifyStartupRestoreRollback(t, "image-switch", "new cover placed") })
+	t.Run("new DB before completion", func(t *testing.T) {
+		verifyStartupRestoreRollback(t, "database-switch", "new DB placed")
+	})
 }
 
 const startupOldCoverName = "66666666666666666666666666666666.png"
@@ -73,19 +76,52 @@ func verifyStartupRestoreRollback(t *testing.T, mode, checkpoint string) {
 		requireStartupRestoreLockHeld(t, root)
 	})
 	live := filepath.Join(root, "manga.sqlite")
-	if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ordinary DB must be absent at the checkpoint: %v", err)
+	staged := filepath.Join(root, ".manga-update-backup-db-"+startupWorkspaceID, ".manga-update-restore-"+startupStagedID+".partial")
+	newDBPath := staged
+	expectedAbsent := live
+	if mode == "database-switch" {
+		newDBPath = live
+		expectedAbsent = staged
+	}
+	if _, err := os.Lstat(expectedAbsent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected DB placement at the checkpoint: %s: %v", expectedAbsent, err)
+	}
+	newDBID := startupRestoreIdentity(t, newDBPath)
+	newDBBody, err := os.ReadFile(newDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkStagedDB := func() {
+		t.Helper()
+		if id := startupRestoreIdentity(t, staged); id != newDBID {
+			t.Fatalf("staged DB changed identity: got %+v, want %+v", id, newDBID)
+		}
+		if body, err := os.ReadFile(staged); err != nil || !bytes.Equal(body, newDBBody) {
+			t.Fatalf("staged DB changed contents: %v", err)
+		}
 	}
 	old := startupRestoreIdentity(t, filepath.Join(root, "restore-retired", startupRestoreID, "manga.sqlite"))
 	active := filepath.Join(root, restore.ActiveDirectory, restore.PlanName)
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(active), restore.CompletionName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("completion record exists or absence is unconfirmed: %v", err)
+	}
 	plan, err := os.ReadFile(active)
 	if err != nil {
 		t.Fatal(err)
 	}
 	planIdentity := startupRestoreIdentity(t, active)
 	archived := filepath.Join(root, "restore-records", "rolled-back", startupRestoreID, restore.PlanName)
+	checkArchive := func() {
+		t.Helper()
+		if got := startupRestoreIdentity(t, archived); got != planIdentity {
+			t.Fatalf("archive replaced the plan: got %+v, want %+v", got, planIdentity)
+		}
+		if got, err := os.ReadFile(archived); err != nil || !bytes.Equal(got, plan) {
+			t.Fatalf("archive was not preserved: %v", err)
+		}
+	}
 	var checkCovers func()
-	if mode == "image-switch" {
+	if mode == "image-switch" || mode == "database-switch" {
 		checkCovers = startupRollbackCoverCheck(t, root)
 	}
 	killStartupRestoreChild(t, ctx, command("recover"), "records archived before DB open", func() {
@@ -93,12 +129,11 @@ func verifyStartupRestoreRollback(t *testing.T, mode, checkpoint string) {
 		if got := startupRestoreIdentity(t, live); got != old {
 			t.Fatalf("recovery did not restore the original DB: got %+v, want %+v", got, old)
 		}
-		if got := startupRestoreIdentity(t, archived); got != planIdentity {
-			t.Fatalf("archive replaced the plan: got %+v, want %+v", got, planIdentity)
-		}
+		checkArchive()
 		if checkCovers != nil {
 			checkCovers()
 		}
+		checkStagedDB()
 	})
 	if output, err := command("restart").CombinedOutput(); err != nil {
 		t.Fatalf("restart: %v\n%s", err, output)
@@ -109,19 +144,11 @@ func verifyStartupRestoreRollback(t *testing.T, mode, checkpoint string) {
 	if _, err := os.Lstat(filepath.Dir(active)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("active records reappeared: %v", err)
 	}
-	if got, err := os.ReadFile(archived); err != nil || string(got) != string(plan) {
-		t.Fatalf("archive was not preserved: %v", err)
-	}
-	if got := startupRestoreIdentity(t, archived); got != planIdentity {
-		t.Fatalf("restart replaced the archived plan: got %+v, want %+v", got, planIdentity)
-	}
+	checkArchive()
 	if checkCovers != nil {
 		checkCovers()
 	}
-	staged := filepath.Join(root, ".manga-update-backup-db-"+startupWorkspaceID, ".manga-update-restore-"+startupStagedID+".partial")
-	if got, err := os.ReadFile(staged); err != nil || string(got) != "synthetic staged DB" {
-		t.Fatalf("staged DB was not preserved: %v", err)
-	}
+	checkStagedDB()
 }
 
 func startupRollbackCoverCheck(t *testing.T, root string) func() {
@@ -295,7 +322,7 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 		t.Fatal("refusing to operate outside the synthetic fixture")
 	}
 	switch mode {
-	case "switch", "complete-switch", "image-switch":
+	case "switch", "complete-switch", "image-switch", "database-switch":
 		interruptStartupRestoreSwitch(t, root, mode)
 	case "recover", "restart":
 		app := NewApp()
@@ -324,6 +351,7 @@ func TestStartupRestoreProcessHelper(t *testing.T) {
 func interruptStartupRestoreSwitch(t *testing.T, root, mode string) {
 	t.Helper()
 	completed := mode == "complete-switch"
+	withRollbackCovers := mode == "image-switch" || mode == "database-switch"
 	lock, err := platform.AcquireStorageLock(root)
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +368,7 @@ func interruptStartupRestoreSwitch(t *testing.T, root, mode string) {
 			t.Fatal(err)
 		}
 	}
-	if completed {
+	if completed || mode == "database-switch" {
 		createStartupRestoreDB(t, staged)
 	} else if err := os.WriteFile(staged, []byte("synthetic staged DB"), 0600); err != nil {
 		t.Fatal(err)
@@ -354,7 +382,7 @@ func interruptStartupRestoreSwitch(t *testing.T, root, mode string) {
 		coverID := createStartupRestoreCover(t, root, staged)
 		imageRecord = fmt.Sprintf(`{"imageId":%q,"stagedId":%q,"identity":{"volumeSerial":%q,"fileId":%q}}`,
 			startupImageID, startupImageStageID, coverID.VolumeSerial, coverID.FileID)
-	} else if mode == "image-switch" {
+	} else if withRollbackCovers {
 		if err := os.Mkdir(covers, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -375,15 +403,28 @@ func interruptStartupRestoreSwitch(t *testing.T, root, mode string) {
 		t.Fatal(err)
 	}
 	if !completed {
-		if mode == "image-switch" {
+		if withRollbackCovers {
 			if err := os.Rename(covers, filepath.Join(retired, "covers")); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Mkdir(covers, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(stagedCover, filepath.Join(covers, startupImageID+".png")); err != nil {
+			liveCover := filepath.Join(covers, startupImageID+".png")
+			if err := os.Rename(stagedCover, liveCover); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "database-switch" {
+				body, err := os.ReadFile(liveCover)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeStartupRestoreCoverRow(t, staged, startupRestoreIdentity(t, liveCover), body)
+				if err := os.Rename(staged, live); err != nil {
+					t.Fatal(err)
+				}
+				pauseStartupRestoreChild(t, "new DB placed")
+				return
 			}
 			pauseStartupRestoreChild(t, "new cover placed")
 			return
@@ -410,6 +451,12 @@ func createStartupRestoreCover(t *testing.T, root, databasePath string) restore.
 	path := filepath.Join(covers, startupImageID+".png")
 	pngBody := writeStartupRestorePNG(t, path, color.RGBA{B: 255, A: 255})
 	id := startupRestoreIdentity(t, path)
+	writeStartupRestoreCoverRow(t, databasePath, id, pngBody)
+	return id
+}
+
+func writeStartupRestoreCoverRow(t *testing.T, databasePath string, id restore.FileIdentity, pngBody []byte) {
+	t.Helper()
 	digest := sha256.Sum256(pngBody)
 	db, err := sql.Open("sqlite", databasePath)
 	if err != nil {
@@ -420,7 +467,6 @@ func createStartupRestoreCover(t *testing.T, root, databasePath string) restore.
 	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return id
 }
 
 func writeStartupRestorePNG(t *testing.T, path string, pixel color.RGBA) []byte {
