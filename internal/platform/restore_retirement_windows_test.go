@@ -81,6 +81,70 @@ func TestRetireRestoreDatabase(t *testing.T) {
 	}
 }
 
+func TestRetireRestoreCovers(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		name := "move directory"
+		if occupied {
+			name = "occupied target"
+		}
+		t.Run(name, func(t *testing.T) {
+			root, storage := holdRestoreArchiveTestStorage(t)
+			ctx := context.Background()
+			live := filepath.Join(root, "covers")
+			if err := os.Mkdir(live, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(live, "old.png"), []byte("old cover"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			original := observeRestorePlacement(ctx, storage, "covers", restore.PlacementDirectory)
+			if original.State != restore.Present || original.Err != nil {
+				t.Fatal(original)
+			}
+			id := strings.Repeat("a", 32)
+			owner, err := prepareRestoreRetirement(ctx, storage, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := owner.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			target := filepath.Join(root, "restore-retired", id, "covers")
+			if occupied {
+				if err := os.Mkdir(target, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := retireRestoreCovers(ctx, storage, owner.handle, original.Identity)
+			path, parent := target, owner.handle
+			if occupied {
+				path, parent = live, storage
+				if result.attempted || result.confirmed || !errors.Is(err, restore.ErrIncompletePlacement) {
+					t.Fatalf("collision: result=%+v err=%v", result, err)
+				}
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+					t.Fatalf("occupied directory changed: %v %v", entries, err)
+				}
+			} else {
+				if !result.attempted || !result.confirmed || err != nil {
+					t.Fatalf("move: result=%+v err=%v", result, err)
+				}
+				if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("live covers remain or cannot be observed: %v", err)
+				}
+			}
+			if got := observeRestorePlacement(ctx, parent, "covers", restore.PlacementDirectory); got != original {
+				t.Fatalf("covers identity: got %+v want %+v", got, original)
+			}
+			if body, err := os.ReadFile(filepath.Join(path, "old.png")); err != nil || string(body) != "old cover" {
+				t.Fatalf("child changed: %q %v", body, err)
+			}
+		})
+	}
+}
+
 func TestPrepareRestoreRetirementDoesNotReuseRestoreID(t *testing.T) {
 	directory, storage := holdRestoreArchiveTestStorage(t)
 	ctx := context.Background()
