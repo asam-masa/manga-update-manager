@@ -296,6 +296,79 @@ func TestPublishPreparedRestorePlanStopsAfterSwitchFailure(t *testing.T) {
 	}
 }
 
+func TestPublishPreparedRestoreRetiresOriginals(t *testing.T) {
+	for _, withCovers := range []bool{false, true} {
+		name := "database only"
+		if withCovers {
+			name = "with covers"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newRestoreFixture(t)
+			lock, err := platform.AcquireStorageLock(fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Close() })
+			db := filepath.Join(fixture.root, "manga.sqlite")
+			if err := os.WriteFile(db, []byte("old DB"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			oldDB := completedSQLTestIdentity(t, db)
+			covers := filepath.Join(fixture.root, "covers")
+			var oldCovers restore.FileIdentity
+			if withCovers {
+				if err := os.Mkdir(covers, 0700); err != nil {
+					t.Fatal(err)
+				}
+				oldCovers = completedSQLTestIdentity(t, covers)
+			}
+			prepared, err := PrepareRestore(ctx, fixture.source, fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = prepared.preparation.Cleanup(nil) })
+			plan, err := prepared.buildPlan(ctx, fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := platform.RetireRestoreOriginals(ctx, fixture.root, plan); err == nil {
+				t.Fatal("retirement without a published plan succeeded")
+			}
+			if got := completedSQLTestIdentity(t, db); got != oldDB {
+				t.Fatalf("unpublished plan replaced old DB: %v", got)
+			}
+			stop := errors.New("stop before placing prepared files")
+			result, err := prepared.publishPlanRetireAndSwitch(ctx, fixture.root, func(ctx context.Context, plan restore.Plan) error {
+				retired := filepath.Join(fixture.root, "restore-retired", plan.RestoreID)
+				if got := completedSQLTestIdentity(t, filepath.Join(retired, "manga.sqlite")); got != oldDB {
+					t.Fatalf("retired DB identity: %v", got)
+				}
+				target := filepath.Join(retired, "covers")
+				if withCovers {
+					if got := completedSQLTestIdentity(t, target); got != oldCovers {
+						t.Fatalf("retired covers identity: %v", got)
+					}
+				} else if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected retired covers: %v", err)
+				}
+				for _, path := range []string{db, covers} {
+					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("live name remains or could not be observed: %s: %v", path, err)
+					}
+				}
+				return stop
+			})
+			if !errors.Is(err, stop) || !result.MayHavePublishedPlan() {
+				t.Fatalf("retirement did not reach the placement callback: result=%+v err=%v", result, err)
+			}
+			if decision, _, err := platform.ClassifyRestoreRecords(ctx, fixture.root); err != nil || decision != restore.IncompleteCandidate {
+				t.Fatalf("records after retirement: %v %v", decision, err)
+			}
+		})
+	}
+}
+
 type shortRestoreWriter struct{ io.Writer }
 
 func (w shortRestoreWriter) Write(b []byte) (int, error) { return w.Writer.Write(b[:len(b)-1]) }

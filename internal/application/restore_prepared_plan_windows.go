@@ -59,6 +59,24 @@ func (p *PreparedRestore) publishPlanAndSwitch(ctx context.Context, directory st
 	return result, err
 }
 
+// publishPlanRetireAndSwitch retires the originals before delegating the new
+// placement. The callback follows the same contract as publishPlanAndSwitch.
+func (p *PreparedRestore) publishPlanRetireAndSwitch(ctx context.Context, directory string,
+	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
+	if switchAndVerify == nil {
+		return platform.RestoreRecordSequenceResult{}, errors.New("missing restore switch and verification operation")
+	}
+	return p.publishPlanAndSwitch(ctx, directory, func(ctx context.Context, plan restore.Plan) error {
+		if err := platform.RetireRestoreOriginals(ctx, directory, plan); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return switchAndVerify(ctx, plan)
+	})
+}
+
 func (p *PreparedRestore) buildPlanLocked(ctx context.Context, directory string) (restore.Plan, error) {
 	files, err := p.observePlanFilesLocked(ctx)
 	if err != nil {
