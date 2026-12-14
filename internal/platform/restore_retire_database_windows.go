@@ -12,10 +12,20 @@ import (
 // responsible for verified plan publication before calling and parent release
 // afterward.
 func retireRestoreDatabase(ctx context.Context, storage, retirement windows.Handle, expected restore.FileIdentity) (restoreFileMoveResult, error) {
-	const name = "manga.sqlite"
-	object, err := holdRestoreMoveChild(ctx, storage, name, false, expected)
+	return retireRestoreOriginal(ctx, storage, retirement, "manga.sqlite", restore.PlacementFile, expected)
+}
+
+// retireRestoreCovers moves the original directory as a whole under the same
+// lock, plan publication and retained-parent contract as retireRestoreDatabase.
+func retireRestoreCovers(ctx context.Context, storage, retirement windows.Handle, expected restore.FileIdentity) (restoreFileMoveResult, error) {
+	return retireRestoreOriginal(ctx, storage, retirement, "covers", restore.PlacementDirectory, expected)
+}
+
+func retireRestoreOriginal(ctx context.Context, storage, retirement windows.Handle, name string,
+	kind restore.PlacementKind, expected restore.FileIdentity) (restoreFileMoveResult, error) {
+	object, err := holdRestoreMoveChild(ctx, storage, name, kind == restore.PlacementDirectory, expected)
 	if err != nil {
 		return restoreFileMoveResult{}, err
 	}
-	return moveHeldRestoreOriginal(ctx, storage, retirement, object, name, restore.PlacementFile, expected)
+	return moveHeldRestoreOriginal(ctx, storage, retirement, object, name, kind, expected)
 }
