@@ -27,5 +27,5 @@ func retireRestoreOriginal(ctx context.Context, storage, retirement windows.Hand
 	if err != nil {
 		return restoreFileMoveResult{}, err
 	}
-	return moveHeldRestoreOriginal(ctx, storage, retirement, object, name, kind, expected)
+	return moveHeldRestoreObject(ctx, storage, retirement, object, name, name, kind, expected)
 }
