@@ -9,7 +9,51 @@ import (
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"golang.org/x/sys/windows"
 )
+
+func TestCreateRestoreCoversDirectoryRejectsExistingOrCancelled(t *testing.T) {
+	for _, mode := range []string{"directory", "file", "junction", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			root, storage := holdRestoreArchiveTestStorage(t)
+			path := filepath.Join(root, "covers")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			want := errRestoreRecordMismatch
+			switch mode {
+			case "directory":
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				want = windows.STATUS_OBJECT_NAME_COLLISION
+			case "file":
+				if err := os.WriteFile(path, []byte("occupant"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "junction":
+				makeRestoreArchiveTestJunction(t, path, root)
+			case "cancelled":
+				cancel()
+				want = context.Canceled
+			}
+			before, count, err := listRestoreRecordDirectoryName(context.Background(), storage, "covers")
+			if err != nil || (mode == "cancelled" && count != 0) || (mode != "cancelled" && count != 1) {
+				t.Fatalf("unexpected fixture before creation: count=%d err=%v", count, err)
+			}
+			handle, err := createRestoreCoversDirectory(ctx, storage)
+			if handle != 0 {
+				_ = closeRestorePlacementChild(handle)
+			}
+			if handle != 0 || !errors.Is(err, want) {
+				t.Fatalf("covers creation: handle=%v err=%v", handle, err)
+			}
+			after, afterCount, err := listRestoreRecordDirectoryName(context.Background(), storage, "covers")
+			if err != nil || afterCount != count || after != before {
+				t.Fatalf("covers entry changed: before=%+v after=%+v count=%d err=%v", before, after, afterCount, err)
+			}
+		})
+	}
+}
 
 func TestPlaceRestoreImage(t *testing.T) {
 	for _, mode := range []string{"place", "collision", "different identity", "cancelled"} {
@@ -23,7 +67,7 @@ func TestPlaceRestoreImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = closeRestorePlacementChild(workspace) })
-			covers, err := prepareRestoreDestinationChild(ctx, storage, "covers", false)
+			covers, err := createRestoreCoversDirectory(ctx, storage)
 			if err != nil {
 				t.Fatal(err)
 			}
