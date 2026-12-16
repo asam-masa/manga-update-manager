@@ -7,6 +7,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// createRestoreCoversDirectory borrows the verified storage directory and its
+// cursor under the storage lock. The caller closes the returned handle.
+func createRestoreCoversDirectory(ctx context.Context, storage windows.Handle) (windows.Handle, error) {
+	return prepareRestoreDestinationChild(ctx, storage, "covers", false)
+}
+
 // placeRestoreImage borrows verified, held workspace and covers directories
 // and their enumeration cursors under the caller's storage lock. The staged
 // file must be available for exclusive acquisition by this operation.
