@@ -55,6 +55,65 @@ func TestCreateRestoreCoversDirectoryRejectsExistingOrCancelled(t *testing.T) {
 	}
 }
 
+func TestPlaceRetainedRestoreImage(t *testing.T) {
+	ctx := context.Background()
+	root, storage := holdRestoreArchiveTestStorage(t)
+	work, err := CreateBackupWorkDirectory(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = work.Close() })
+	file, err := CreateRestorePreparationFile(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	if _, err := file.Write([]byte("retained cover")); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := file.observePlanFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := restore.StagedImage{ImageID: strings.Repeat("b", 32), StagedFile: staged}
+	covers, err := createRestoreCoversDirectory(ctx, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeRestorePlacementChild(covers) })
+	target := filepath.Join(root, "covers", image.ImageID+".png")
+	if err := os.WriteFile(target, []byte("occupant"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := file.placeImage(ctx, covers, image); got.attempted || got.confirmed || !errors.Is(err, restore.ErrIncompletePlacement) {
+		t.Fatalf("collision: result=%+v err=%v", got, err)
+	}
+	if file.ReleaseResult().CloseAttempted {
+		t.Fatal("collision released the retained source")
+	}
+	if body, err := os.ReadFile(target); err != nil || string(body) != "occupant" {
+		t.Fatalf("collision changed occupant: %q %v", body, err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := file.placeImage(ctx, covers, image); !got.attempted || !got.confirmed || err != nil {
+		t.Fatalf("placement: result=%+v err=%v", got, err)
+	}
+	if !file.ReleaseResult().Confirmed() {
+		t.Fatal("placement did not release the source through its owner")
+	}
+	if body, err := os.ReadFile(target); err != nil || string(body) != "retained cover" {
+		t.Fatalf("placed image: %q %v", body, err)
+	}
+	if _, err := os.Lstat(file.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source remains or could not be observed: %v", err)
+	}
+	if got := observeRestorePlacement(ctx, covers, filepath.Base(target), restore.PlacementFile); got.State != restore.Present || got.Identity != staged.Identity {
+		t.Fatalf("placed identity: %+v", got)
+	}
+}
+
 func TestPlaceRestoreImage(t *testing.T) {
 	for _, mode := range []string{"place", "collision", "different identity", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {

@@ -97,6 +97,10 @@ func (p *RestorePreparation) ObservePlanFiles(ctx context.Context) (string, []re
 func (f *RestorePreparationFile) observePlanFile() (restore.StagedFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.observePlanFileLocked()
+}
+
+func (f *RestorePreparationFile) observePlanFileLocked() (restore.StagedFile, error) {
 	if f.release.CloseAttempted || f.discardAttempted || f.file == nil {
 		return restore.StagedFile{}, os.ErrClosed
 	}
