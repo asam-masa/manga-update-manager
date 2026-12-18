@@ -44,7 +44,49 @@ func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory s
 	if _, err := placeImages(ctx, covers, plan, held); err != nil {
 		return err
 	}
+	if err := p.work.checkPlacedImages(ctx, covers, plan); err != nil {
+		return err
+	}
+	database, err := held[plan.NewDatabase].observePlanFile()
+	if err != nil || database != plan.NewDatabase {
+		return errors.Join(ErrRestorePreparationFileIdentity, err)
+	}
+	if err := verifyCreatedRestoreDestinationChild(ctx, storage, covers, "covers"); err != nil {
+		return err
+	}
 	return verifyRestoreRecordParent(storage, directory)
+}
+
+// checkPlacedImages borrows covers and the preparation's workspace while
+// both owners are still held. The directory observations are not atomic.
+func (w *BackupWorkDirectory) checkPlacedImages(ctx context.Context, covers windows.Handle, plan restore.Plan) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.verifyIdentityLocked(); err != nil {
+		return err
+	}
+	liveNames := make(map[string]string, len(plan.NewImages))
+	stagedNames := make(map[string]string, len(plan.NewImages))
+	for _, image := range plan.NewImages {
+		liveNames[image.ImageID+".png"] = image.ImageID
+		stagedNames[".manga-update-restore-"+image.StagedID+".partial"] = image.StagedID
+	}
+	databaseName := ".manga-update-restore-" + plan.NewDatabase.StagedID + ".partial"
+	staged, err := observeIncompleteImageDirectory(ctx, windows.Handle(w.file.Fd()), stagedNames, databaseName)
+	if err != nil {
+		return err
+	}
+	live, err := observeIncompleteImageDirectory(ctx, covers, liveNames, "")
+	if err != nil {
+		return err
+	}
+	for _, image := range plan.NewImages {
+		current := live[image.ImageID]
+		if current.State != restore.Present || current.Identity != image.Identity || staged[image.StagedID].State != restore.Absent {
+			return fmt.Errorf("check final restore image %s: %w", image.ImageID, restore.ErrIncompletePlacement)
+		}
+	}
+	return errors.Join(w.verifyIdentityLocked(), ctx.Err())
 }
 
 func (p *RestorePreparation) matchPlanFilesLocked(ctx context.Context, plan restore.Plan) (map[restore.StagedFile]*RestorePreparationFile, error) {

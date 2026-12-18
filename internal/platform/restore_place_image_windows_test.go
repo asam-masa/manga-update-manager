@@ -56,7 +56,7 @@ func TestCreateRestoreCoversDirectoryRejectsExistingOrCancelled(t *testing.T) {
 }
 
 func TestPlaceRetainedRestoreImages(t *testing.T) {
-	for _, mode := range []string{"complete", "second image occupied", "last identity mismatched"} {
+	for _, mode := range []string{"complete", "second image occupied", "last identity mismatched", "extra live file", "replaced live image", "staged name reappeared"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			root, storage := holdRestoreArchiveTestStorage(t)
@@ -143,6 +143,37 @@ func TestPlaceRetainedRestoreImages(t *testing.T) {
 				if body, err := os.ReadFile(occupied); err != nil || string(body) != "occupant" {
 					t.Fatalf("collision changed occupant: %q %v", body, err)
 				}
+			}
+			if count != len(plan.NewImages) {
+				return
+			}
+			var checkErr error
+			switch mode {
+			case "extra live file":
+				if err := os.WriteFile(filepath.Join(root, "covers", "extra"), []byte("unexpected"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				checkErr = restore.ErrIncompletePlacement
+			case "replaced live image":
+				replacement := filepath.Join(root, "replacement")
+				if err := os.WriteFile(replacement, []byte("image one"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(occupied, filepath.Join(root, "original-image")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(replacement, occupied); err != nil {
+					t.Fatal(err)
+				}
+				checkErr = restore.ErrIncompletePlacement
+			case "staged name reappeared":
+				if err := os.WriteFile(files[1].Path(), []byte("unexpected"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				checkErr = restore.ErrIncompletePlacement
+			}
+			if err := preparation.work.checkPlacedImages(ctx, covers, plan); !errors.Is(err, checkErr) {
+				t.Fatalf("final placement check: got %v, want %v", err, checkErr)
 			}
 		})
 	}
