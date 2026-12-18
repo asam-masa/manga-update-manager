@@ -2,12 +2,61 @@ package platform
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"golang.org/x/sys/windows"
 )
+
+// placeImages borrows covers under the storage lock. Its caller verifies plan
+// publication and excludes SQL use and destructive cleanup. It returns the
+// number of confirmed placements, including one confirmed with an error.
+func (p *RestorePreparation) placeImages(ctx context.Context, covers windows.Handle, plan restore.Plan) (int, error) {
+	if p == nil {
+		return 0, os.ErrClosed
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if _, _, err := restore.EncodeRecordPair(plan); err != nil {
+		return 0, err
+	}
+	workspaceID, observed, err := p.observePlanFilesLocked(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if workspaceID != plan.WorkspaceID || len(observed) != 1+len(plan.NewImages) {
+		return 0, ErrRestorePreparationFileIdentity
+	}
+	held := make(map[restore.StagedFile]*RestorePreparationFile, len(observed))
+	for i, staged := range observed {
+		held[staged] = p.children[i].file
+	}
+	if held[plan.NewDatabase] == nil {
+		return 0, ErrRestorePreparationFileIdentity
+	}
+	for _, image := range plan.NewImages {
+		if held[image.StagedFile] == nil {
+			return 0, ErrRestorePreparationFileIdentity
+		}
+	}
+	confirmed := 0
+	for _, image := range plan.NewImages {
+		result, err := held[image.StagedFile].placeImage(ctx, covers, image)
+		if result.confirmed {
+			confirmed++
+		}
+		if err != nil || !result.confirmed {
+			return confirmed, fmt.Errorf("place restore image %s: %w", image.ImageID, errors.Join(restore.ErrIncompletePlacement, err))
+		}
+	}
+	return confirmed, ctx.Err()
+}
 
 // placeImage borrows the verified covers handle and its cursor under the
 // storage lock. The preparation owner must exclude cleanup and SQL use.
