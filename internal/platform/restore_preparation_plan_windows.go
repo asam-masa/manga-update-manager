@@ -60,6 +60,10 @@ func (p *RestorePreparation) ObservePlanFiles(ctx context.Context) (string, []re
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.observePlanFilesLocked(ctx)
+}
+
+func (p *RestorePreparation) observePlanFilesLocked(ctx context.Context) (string, []restore.StagedFile, error) {
 	work := p.work
 	if p.finished || work == nil {
 		return "", nil, os.ErrClosed

@@ -55,6 +55,93 @@ func TestCreateRestoreCoversDirectoryRejectsExistingOrCancelled(t *testing.T) {
 	}
 }
 
+func TestPlaceRetainedRestoreImages(t *testing.T) {
+	for _, mode := range []string{"complete", "second image occupied", "last identity mismatched"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			root, storage := holdRestoreArchiveTestStorage(t)
+			preparation, err := CreateRestorePreparation(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = preparation.work.Close() })
+			var files []*RestorePreparationFile
+			for _, contents := range []string{"database", "image one", "image two", "image three"} {
+				file, err := preparation.CreateFile(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = file.Close() })
+				if _, err := file.Write([]byte(contents)); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, file)
+			}
+			workspace, staged, err := preparation.ObservePlanFiles(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := restore.Plan{
+				RestoreID: strings.Repeat("a", 32), WorkspaceID: workspace, NewDatabase: staged[0],
+				OldDatabase: restore.FileIdentity{VolumeSerial: strings.Repeat("f", 16), FileID: strings.Repeat("1", 32)},
+				NewImages: []restore.StagedImage{
+					{ImageID: strings.Repeat("b", 32), StagedFile: staged[3]},
+					{ImageID: strings.Repeat("c", 32), StagedFile: staged[1]},
+					{ImageID: strings.Repeat("d", 32), StagedFile: staged[2]},
+				},
+			}
+			covers, err := createRestoreCoversDirectory(ctx, storage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = closeRestorePlacementChild(covers) })
+			wantCount := 3
+			var wantErr error
+			occupied := filepath.Join(root, "covers", plan.NewImages[1].ImageID+".png")
+			switch mode {
+			case "second image occupied":
+				if err := os.WriteFile(occupied, []byte("occupant"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				wantCount, wantErr = 1, restore.ErrIncompletePlacement
+			case "last identity mismatched":
+				plan.NewImages[2].Identity.FileID = strings.Repeat("2", 32)
+				wantCount, wantErr = 0, ErrRestorePreparationFileIdentity
+			}
+			count, err := preparation.placeImages(ctx, covers, plan)
+			if count != wantCount || !errors.Is(err, wantErr) {
+				t.Fatalf("placement: count=%d err=%v", count, err)
+			}
+			if files[0].ReleaseResult().CloseAttempted {
+				t.Fatal("image placement released the prepared DB")
+			}
+			for i, index := range []int{3, 1, 2} {
+				observed := observeRestorePlacement(ctx, covers, plan.NewImages[i].ImageID+".png", restore.PlacementFile)
+				if i < count {
+					if observed.State != restore.Present || observed.Identity != staged[index].Identity ||
+						!files[index].ReleaseResult().Confirmed() {
+						t.Fatalf("placed image %d: %+v", i, observed)
+					}
+				} else {
+					if files[index].ReleaseResult().CloseAttempted {
+						t.Fatalf("unplaced image %d was released", i)
+					}
+					if mode != "second image occupied" || i != 1 {
+						if observed.State != restore.Absent || observed.Err != nil {
+							t.Fatalf("unplaced image %d destination: %+v", i, observed)
+						}
+					}
+				}
+			}
+			if mode == "second image occupied" {
+				if body, err := os.ReadFile(occupied); err != nil || string(body) != "occupant" {
+					t.Fatalf("collision changed occupant: %q %v", body, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPlaceRetainedRestoreImage(t *testing.T) {
 	ctx := context.Background()
 	root, storage := holdRestoreArchiveTestStorage(t)
