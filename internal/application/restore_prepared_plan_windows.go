@@ -59,8 +59,8 @@ func (p *PreparedRestore) publishPlanAndSwitch(ctx context.Context, directory st
 	return result, err
 }
 
-// publishPlanRetireAndSwitch retires the originals before delegating the new
-// placement. The callback follows the same contract as publishPlanAndSwitch.
+// publishPlanRetireAndSwitch retires the originals and places the new images
+// before delegating the database switch and verification.
 func (p *PreparedRestore) publishPlanRetireAndSwitch(ctx context.Context, directory string,
 	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
 	if switchAndVerify == nil {
@@ -68,6 +68,9 @@ func (p *PreparedRestore) publishPlanRetireAndSwitch(ctx context.Context, direct
 	}
 	return p.publishPlanAndSwitch(ctx, directory, func(ctx context.Context, plan restore.Plan) error {
 		if err := platform.RetireRestoreOriginals(ctx, directory, plan); err != nil {
+			return err
+		}
+		if err := p.preparation.PlaceRestoreImages(ctx, directory, plan); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
