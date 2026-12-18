@@ -296,7 +296,7 @@ func TestPublishPreparedRestorePlanStopsAfterSwitchFailure(t *testing.T) {
 	}
 }
 
-func TestPublishPreparedRestoreRetiresOriginals(t *testing.T) {
+func TestPublishPreparedRestoreRetiresOriginalsAndPlacesImages(t *testing.T) {
 	for _, withCovers := range []bool{false, true} {
 		name := "database only"
 		if withCovers {
@@ -304,7 +304,14 @@ func TestPublishPreparedRestoreRetiresOriginals(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			fixture := newRestoreFixture(t)
+			var fixture restoreFixture
+			if withCovers {
+				fixture = newRestoreFixture(t)
+			} else {
+				fixture = newRestoreFixtureWithImages(t, []byte("new DB"), []string{"001_create_works.sql"}, nil, func(manifest *backup.Manifest) {
+					manifest.Images = []backup.Image{}
+				})
+			}
 			lock, err := platform.AcquireStorageLock(fixture.root)
 			if err != nil {
 				t.Fatal(err)
@@ -338,7 +345,7 @@ func TestPublishPreparedRestoreRetiresOriginals(t *testing.T) {
 			if got := completedSQLTestIdentity(t, db); got != oldDB {
 				t.Fatalf("unpublished plan replaced old DB: %v", got)
 			}
-			stop := errors.New("stop before placing prepared files")
+			stop := errors.New("stop before placing the prepared DB")
 			result, err := prepared.publishPlanRetireAndSwitch(ctx, fixture.root, func(ctx context.Context, plan restore.Plan) error {
 				retired := filepath.Join(fixture.root, "restore-retired", plan.RestoreID)
 				if got := completedSQLTestIdentity(t, filepath.Join(retired, "manga.sqlite")); got != oldDB {
@@ -352,10 +359,22 @@ func TestPublishPreparedRestoreRetiresOriginals(t *testing.T) {
 				} else if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("unexpected retired covers: %v", err)
 				}
-				for _, path := range []string{db, covers} {
-					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("live name remains or could not be observed: %s: %v", path, err)
+				if _, err := os.Lstat(db); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("live DB remains or could not be observed: %v", err)
+				}
+				entries, err := os.ReadDir(covers)
+				if err != nil || len(entries) != len(fixture.manifest.Images) {
+					t.Fatalf("live covers: %v, %v", entries, err)
+				}
+				for _, image := range plan.NewImages {
+					if got := completedSQLTestIdentity(t, filepath.Join(covers, image.ImageID+".png")); got != image.Identity {
+						t.Fatalf("placed image identity: %v", got)
 					}
+				}
+				wantDB := fixture.bodies[fixture.manifest.Database.Path]
+				gotDB := make([]byte, len(wantDB))
+				if n, err := prepared.files[0].Reader.ReadAt(gotDB, 0); err != nil || n != len(wantDB) || !bytes.Equal(gotDB, wantDB) {
+					t.Fatalf("retained DB: read %d bytes, %v", n, err)
 				}
 				return stop
 			})

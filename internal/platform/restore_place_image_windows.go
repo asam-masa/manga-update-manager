@@ -11,40 +11,75 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// placeImages borrows covers under the storage lock. Its caller verifies plan
-// publication and excludes SQL use and destructive cleanup. It returns the
-// number of confirmed placements, including one confirmed with an error.
-func (p *RestorePreparation) placeImages(ctx context.Context, covers windows.Handle, plan restore.Plan) (int, error) {
+// PlaceRestoreImages creates the live covers directory and places the retained
+// images. The caller holds the storage lock, excludes SQL use and cleanup,
+// and has confirmed plan publication and retirement of the originals.
+func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory string, plan restore.Plan) (err error) {
 	if p == nil {
-		return 0, os.ErrClosed
+		return os.ErrClosed
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	held, err := p.matchPlanFilesLocked(ctx, plan)
+	if err != nil {
+		return err
+	}
+	if directory != filepath.Dir(p.work.Path()) {
+		return ErrBackupWorkDirectoryIdentity
+	}
+	guard, err := HoldBackupDirectory(ctx, filepath.Join(directory, restore.ActiveDirectory))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, guard.Close(), ctx.Err()) }()
+	storage := guard.handles[len(guard.handles)-1]
+	if err := verifyRestoreRecordParent(storage, directory); err != nil {
+		return err
+	}
+	covers, err := createRestoreCoversDirectory(ctx, storage)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, closeRestorePlacementChild(covers)) }()
+	if _, err := placeImages(ctx, covers, plan, held); err != nil {
+		return err
+	}
+	return verifyRestoreRecordParent(storage, directory)
+}
+
+func (p *RestorePreparation) matchPlanFilesLocked(ctx context.Context, plan restore.Plan) (map[restore.StagedFile]*RestorePreparationFile, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if _, _, err := restore.EncodeRecordPair(plan); err != nil {
-		return 0, err
+		return nil, err
 	}
 	workspaceID, observed, err := p.observePlanFilesLocked(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if workspaceID != plan.WorkspaceID || len(observed) != 1+len(plan.NewImages) {
-		return 0, ErrRestorePreparationFileIdentity
+		return nil, ErrRestorePreparationFileIdentity
 	}
 	held := make(map[restore.StagedFile]*RestorePreparationFile, len(observed))
 	for i, staged := range observed {
 		held[staged] = p.children[i].file
 	}
 	if held[plan.NewDatabase] == nil {
-		return 0, ErrRestorePreparationFileIdentity
+		return nil, ErrRestorePreparationFileIdentity
 	}
 	for _, image := range plan.NewImages {
 		if held[image.StagedFile] == nil {
-			return 0, ErrRestorePreparationFileIdentity
+			return nil, ErrRestorePreparationFileIdentity
 		}
 	}
+	return held, nil
+}
+
+// placeImages borrows covers and the matched preparation files under the
+// storage and preparation locks. The count includes a placement confirmed
+// with an error.
+func placeImages(ctx context.Context, covers windows.Handle, plan restore.Plan, held map[restore.StagedFile]*RestorePreparationFile) (int, error) {
 	confirmed := 0
 	for _, image := range plan.NewImages {
 		result, err := held[image.StagedFile].placeImage(ctx, covers, image)

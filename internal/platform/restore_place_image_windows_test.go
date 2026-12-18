@@ -108,7 +108,13 @@ func TestPlaceRetainedRestoreImages(t *testing.T) {
 				plan.NewImages[2].Identity.FileID = strings.Repeat("2", 32)
 				wantCount, wantErr = 0, ErrRestorePreparationFileIdentity
 			}
-			count, err := preparation.placeImages(ctx, covers, plan)
+			preparation.mu.Lock()
+			held, err := preparation.matchPlanFilesLocked(ctx, plan)
+			count := 0
+			if err == nil {
+				count, err = placeImages(ctx, covers, plan, held)
+			}
+			preparation.mu.Unlock()
 			if count != wantCount || !errors.Is(err, wantErr) {
 				t.Fatalf("placement: count=%d err=%v", count, err)
 			}
