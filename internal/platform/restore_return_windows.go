@@ -102,11 +102,19 @@ func restoreOriginalObject(ctx context.Context, storage windows.Handle, restoreI
 func moveHeldRestoreObject(ctx context.Context, source, destination, object windows.Handle, sourceName, destinationName string,
 	kind restore.PlacementKind, identity restore.FileIdentity) (result restoreFileMoveResult, err error) {
 	defer func() {
-		if object != 0 {
-			err = errors.Join(err, closeRestorePlacementChild(object))
+		if !result.attempted {
+			err = errors.Join(err, closeRestorePlacementChild(object), ctx.Err())
 		}
-		err = errors.Join(err, ctx.Err())
 	}()
+	return moveRestoreObject(ctx, source, destination, object, sourceName, destinationName, kind, identity,
+		func() error { return closeRestorePlacementChild(object) })
+}
+
+// moveRestoreObject releases the source through its owner once a rename is
+// attempted. Before that point the caller still owns the source.
+func moveRestoreObject(ctx context.Context, source, destination, object windows.Handle, sourceName, destinationName string,
+	kind restore.PlacementKind, identity restore.FileIdentity, release func() error) (result restoreFileMoveResult, err error) {
+	defer func() { err = errors.Join(err, ctx.Err()) }()
 	target := observeRestorePlacement(ctx, destination, destinationName, kind)
 	if target.State != restore.Absent || target.Err != nil {
 		return result, fmt.Errorf("confirm restore destination %s absent: %w", destinationName, errors.Join(restore.ErrIncompletePlacement, target.Err))
@@ -119,8 +127,7 @@ func moveHeldRestoreObject(ctx context.Context, source, destination, object wind
 	}
 	result.attempted = true
 	moveErr := renameHeldRestoreObjectNoReplace(object, destination, destinationName)
-	closeErr := closeRestorePlacementChild(object)
-	object = 0
+	closeErr := release()
 	if closeErr != nil {
 		return result, errors.Join(moveErr, closeErr)
 	}

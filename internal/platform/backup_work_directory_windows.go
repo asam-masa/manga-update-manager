@@ -129,6 +129,10 @@ func (d *BackupWorkDirectory) closeLocked(absent func() error) error {
 func (d *BackupWorkDirectory) VerifyIdentity() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.verifyIdentityLocked()
+}
+
+func (d *BackupWorkDirectory) verifyIdentityLocked() error {
 	if d.closed {
 		return os.ErrClosed
 	}
