@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/platform"
 )
 
 const recoveryProcessFixture = "synthetic-recovery-process-fixture"
@@ -120,6 +123,17 @@ func TestRecoveryProcessHelper(t *testing.T) {
 		pauseRecoveryFixture(t, "new-image-placed")
 	case "before-db-commit", "after-db-commit":
 		runInterruptedDatabaseFixture(t, root, mode)
+	case "partial-db-writeback":
+		runPartialMemoryWriteback(t, root)
+	case "recover-partial-db-writeback":
+		lock, err := platform.AcquireStorageLock(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { checkHandoffFixtureClose(t, lock.Close()) }()
+		if err := application.RecoverRestoreOnStartup(t.Context(), root); err != nil {
+			t.Fatal(err)
+		}
 	case "recover-native", "recover-native-rejected":
 		runNativeRecoveryFixture(t, root, mode == "recover-native-rejected")
 	case "recover":
