@@ -24,15 +24,7 @@ func TestRecoveryAfterPartialMemoryWriteback(t *testing.T) {
 	write(t, root, "covers/old-image", "old image fixture")
 	killRecoveryFixtureAtCheckpoint(t, ctx, root, "partial-db-writeback", "new-db-partially-written")
 
-	lock, err := platform.AcquireStorageLock(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision, plan, err := platform.ClassifyRestoreRecords(ctx, root)
-	err = errors.Join(err, lock.Close())
-	if err != nil || decision != restore.IncompleteCandidate || plan == nil || len(plan.NewImages) != 1 {
-		t.Fatalf("records after interruption: %v, %v, %v", decision, plan, err)
-	}
+	plan := interruptedRestoreFixturePlan(t, ctx, root)
 	workspace := filepath.Join(root, ".manga-update-backup-db-"+plan.WorkspaceID)
 	database := filepath.Join(workspace, ".manga-update-restore-"+plan.NewDatabase.StagedID+".partial")
 	observed, err := os.ReadFile(database)
@@ -74,6 +66,47 @@ func TestRecoveryAfterPartialMemoryWriteback(t *testing.T) {
 }
 
 func runPartialMemoryWriteback(t *testing.T, root string) {
+	t.Helper()
+	runInterruptedRestoreFixture(t, root, func(ctx context.Context, path string, original []byte) error {
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return err
+		}
+		handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+			0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		if err != nil {
+			return err
+		}
+		file := os.NewFile(uintptr(handle), path)
+		defer func() { checkHandoffFixtureClose(t, file.Close()) }()
+		updated := changeMemoryWritebackFixture(t, ctx, original)
+		if len(updated) != len(original) {
+			t.Fatal("fixture length changed")
+		}
+		prefix := updated[:len(updated)/2]
+		if n, err := file.WriteAt(prefix, 0); err != nil || n != len(prefix) {
+			t.Fatalf("write partial fixture: %d, %v", n, err)
+		}
+		pauseRecoveryFixture(t, "new-db-partially-written")
+		return errors.New("fixture resumed after checkpoint")
+	})
+}
+
+func interruptedRestoreFixturePlan(t *testing.T, ctx context.Context, root string) *restore.Plan {
+	t.Helper()
+	lock, err := platform.AcquireStorageLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, plan, err := platform.ClassifyRestoreRecords(ctx, root)
+	err = errors.Join(err, lock.Close())
+	if err != nil || decision != restore.IncompleteCandidate || plan == nil || len(plan.NewImages) != 1 {
+		t.Fatalf("records after interruption: %v, %v, %v", decision, plan, err)
+	}
+	return plan
+}
+
+func runInterruptedRestoreFixture(t *testing.T, root string, interrupt func(context.Context, string, []byte) error) {
 	t.Helper()
 	ctx := t.Context()
 	lock, err := platform.AcquireStorageLock(root)
@@ -125,34 +158,14 @@ func runPartialMemoryWriteback(t *testing.T, root string) {
 		if err := preparation.PlaceRestoreImages(ctx, root, plan); err != nil {
 			return err
 		}
-		// Only the fixture reopens the path to emulate an offset write. The
-		// recovery entry point runs unmodified in a separate process.
+		// Only the fixture reopens the path. The recovery entry point runs
+		// unmodified in a separate process.
 		if err := database.Close(); err != nil {
 			return err
 		}
-		name, err := windows.UTF16PtrFromString(database.Path())
-		if err != nil {
-			return err
-		}
-		handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
-			0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-		if err != nil {
-			return err
-		}
-		file := os.NewFile(uintptr(handle), database.Path())
-		defer func() { checkHandoffFixtureClose(t, file.Close()) }()
-		updated := changeMemoryWritebackFixture(t, ctx, original)
-		if len(updated) != len(original) {
-			t.Fatal("fixture length changed")
-		}
-		prefix := updated[:len(updated)/2]
-		if n, err := file.WriteAt(prefix, 0); err != nil || n != len(prefix) {
-			t.Fatalf("write partial fixture: %d, %v", n, err)
-		}
-		pauseRecoveryFixture(t, "new-db-partially-written")
-		return errors.New("fixture resumed after checkpoint")
+		return interrupt(ctx, database.Path(), original)
 	})
-	t.Fatal("expected child termination during partial writeback", err)
+	t.Fatal("expected child termination during interrupted restore fixture", err)
 }
 
 func createMemoryWritebackFixture(t *testing.T, ctx context.Context) []byte {
