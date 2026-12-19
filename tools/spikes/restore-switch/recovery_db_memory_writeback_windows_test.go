@@ -103,7 +103,7 @@ INSERT INTO fixture VALUES (zeroblob(12000))`, "")
 	}
 }
 
-func memoryDBFixture(t *testing.T, ctx context.Context, input []byte, statement, wantPrefix string) []byte {
+func memoryDBFixture(t testing.TB, ctx context.Context, input []byte, statement, wantPrefix string) []byte {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
