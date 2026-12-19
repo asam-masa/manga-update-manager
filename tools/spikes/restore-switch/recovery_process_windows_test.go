@@ -14,6 +14,7 @@ import (
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
+	"github.com/asam-masa/manga-update-manager/internal/restore"
 )
 
 const recoveryProcessFixture = "synthetic-recovery-process-fixture"
@@ -125,13 +126,20 @@ func TestRecoveryProcessHelper(t *testing.T) {
 		runInterruptedDatabaseFixture(t, root, mode)
 	case "partial-db-writeback":
 		runPartialMemoryWriteback(t, root)
-	case "recover-partial-db-writeback":
+	case "interrupted-db-journal":
+		runInterruptedDiskJournal(t, root)
+	case "recover-partial-db-writeback", "recover-interrupted-db-journal":
 		lock, err := platform.AcquireStorageLock(root)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { checkHandoffFixtureClose(t, lock.Close()) }()
-		if err := application.RecoverRestoreOnStartup(t.Context(), root); err != nil {
+		err = application.RecoverRestoreOnStartup(t.Context(), root)
+		if mode == "recover-interrupted-db-journal" {
+			if !errors.Is(err, restore.ErrIncompletePlacement) {
+				t.Fatalf("expected recovery to stop on incomplete placement: %v", err)
+			}
+		} else if err != nil {
 			t.Fatal(err)
 		}
 	case "recover-native", "recover-native-rejected":
