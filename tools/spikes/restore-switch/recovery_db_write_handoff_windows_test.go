@@ -134,7 +134,7 @@ func TestRecoveryFixtureDatabaseWriteHandoff(t *testing.T) {
 	}
 }
 
-func checkHandoffFixtureClose(t *testing.T, err error) {
+func checkHandoffFixtureClose(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
