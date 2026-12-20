@@ -368,10 +368,20 @@ func TestPublishPreparedRestoreRetiresOriginalsAndPlacesImages(t *testing.T) {
 				if err := <-cleanupResult; !errors.Is(err, platform.ErrRestoreDatabaseWriteInUse) {
 					t.Fatalf("cleanup while borrowed: %v", err)
 				}
-				if _, err := use.WriteAt([]byte("X"), 0); err != nil {
+				v, err := newRestoreWriteVFS(ctx, use, 1<<20)
+				if err != nil {
 					return true, err
 				}
-				return true, use.Sync()
+				view, err := v.Open(restoreSQLName)
+				if err != nil {
+					return true, errors.Join(err, v.Close())
+				}
+				_, err = view.WriteAt([]byte("X"), 0)
+				if err == nil {
+					err = view.Sync()
+				}
+				closeErr := errors.Join(view.Close(), v.Close())
+				return closeErr == nil, errors.Join(err, closeErr)
 			}, func(ctx context.Context, plan restore.Plan) error {
 				if _, err := borrow.Size(); !errors.Is(err, os.ErrClosed) {
 					t.Fatalf("write reservation outlived update: %v", err)
