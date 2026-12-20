@@ -113,6 +113,11 @@ func interruptedRestoreFixturePlan(t *testing.T, ctx context.Context, root strin
 
 func runInterruptedRestoreFixture(t *testing.T, root string, interrupt func(context.Context, string, []byte) error) {
 	t.Helper()
+	t.Fatal("expected child termination during interrupted restore fixture", runRestoreSwitchFixture(t, root, interrupt))
+}
+
+func runRestoreSwitchFixture(t *testing.T, root string, writeDatabase func(context.Context, string, []byte) error) error {
+	t.Helper()
 	ctx := t.Context()
 	lock, err := platform.AcquireStorageLock(root)
 	if err != nil {
@@ -168,9 +173,9 @@ func runInterruptedRestoreFixture(t *testing.T, root string, interrupt func(cont
 		if err := database.Close(); err != nil {
 			return err
 		}
-		return interrupt(ctx, database.Path(), original)
+		return writeDatabase(ctx, database.Path(), original)
 	})
-	t.Fatal("expected child termination during interrupted restore fixture", err)
+	return err
 }
 
 func createMemoryWritebackFixture(t *testing.T, ctx context.Context) []byte {

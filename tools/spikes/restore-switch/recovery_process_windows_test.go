@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,8 @@ func TestRecoveryProcessHelper(t *testing.T) {
 		runInterruptedDiskJournal(t, root)
 	case "interrupted-memory-journal-vfs":
 		runInterruptedMemoryJournalVFS(t, root)
+	case "vfs-fault-write", "vfs-fault-sync", "vfs-fault-close":
+		runWriteVFSFaultFixture(t, root, strings.TrimPrefix(mode, "vfs-fault-"))
 	case "recover-partial-db-writeback", "recover-interrupted-db-journal":
 		lock, err := platform.AcquireStorageLock(root)
 		if err != nil {
