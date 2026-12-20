@@ -32,12 +32,16 @@ type RestorePreparationCleanupResult struct {
 // creates. There is no path-list/handle adoption API. Callers may borrow child
 // I/O but must finish all consumers before Cleanup, and cannot reuse this owner.
 type RestorePreparation struct {
-	mu       sync.Mutex
-	work     *BackupWorkDirectory
-	children []restorePreparationChild
-	finished bool
-	result   RestorePreparationCleanupResult
-	err      error
+	mu              sync.Mutex
+	work            *BackupWorkDirectory
+	children        []restorePreparationChild
+	finished        bool
+	result          RestorePreparationCleanupResult
+	err             error
+	writeDB         *RestorePreparationFile
+	writeStarted    bool
+	writeUse        *RestoreDatabaseWriteUse
+	writeReleaseErr error
 }
 
 type restorePreparationChild struct {
@@ -115,6 +119,12 @@ func (p *RestorePreparation) cleanup(originalErr error, ops restorePreparationCl
 		r := p.result
 		r.Children = append([]RestorePreparationChildCleanup(nil), r.Children...)
 		return r
+	}
+	if p.writeUse != nil {
+		return RestorePreparationCleanupResult{OriginalErr: originalErr}, ErrRestoreDatabaseWriteInUse
+	}
+	if p.writeReleaseErr != nil {
+		return RestorePreparationCleanupResult{OriginalErr: originalErr}, p.writeReleaseErr
 	}
 	if p.finished {
 		return copyResult(), errors.Join(ErrRestorePreparationCleanupAttempted, p.err)

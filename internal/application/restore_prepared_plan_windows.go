@@ -59,12 +59,17 @@ func (p *PreparedRestore) publishPlanAndSwitch(ctx context.Context, directory st
 	return result, err
 }
 
-// publishPlanRetireAndSwitch retires the originals and places the new images
-// before delegating the database switch and verification.
+// publishPlanRetireAndSwitch retires the originals and places the new images.
+// The update runs before database placement and must report whether all
+// resources were released, including on failure. Neither callback re-enters p.
 func (p *PreparedRestore) publishPlanRetireAndSwitch(ctx context.Context, directory string,
+	update func(context.Context, restore.Plan, platform.RestoreDatabaseWriteIO) (bool, error),
 	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
 	if switchAndVerify == nil {
 		return platform.RestoreRecordSequenceResult{}, errors.New("missing restore switch and verification operation")
+	}
+	if update == nil {
+		return platform.RestoreRecordSequenceResult{}, errors.New("missing restore database update operation")
 	}
 	return p.publishPlanAndSwitch(ctx, directory, func(ctx context.Context, plan restore.Plan) error {
 		if err := platform.RetireRestoreOriginals(ctx, directory, plan); err != nil {
@@ -73,11 +78,26 @@ func (p *PreparedRestore) publishPlanRetireAndSwitch(ctx context.Context, direct
 		if err := p.preparation.PlaceRestoreImages(ctx, directory, plan); err != nil {
 			return err
 		}
+		if err := p.updatePreparedDatabase(ctx, plan, update); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return switchAndVerify(ctx, plan)
 	})
+}
+
+func (p *PreparedRestore) updatePreparedDatabase(ctx context.Context, plan restore.Plan,
+	update func(context.Context, restore.Plan, platform.RestoreDatabaseWriteIO) (bool, error)) (err error) {
+	use, err := p.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase)
+	if err != nil {
+		return err
+	}
+	confirmed := false
+	defer func() { err = errors.Join(err, use.End(confirmed, err), ctx.Err()) }()
+	confirmed, err = update(ctx, plan, use.IO())
+	return err
 }
 
 func (p *PreparedRestore) buildPlanLocked(ctx context.Context, directory string) (restore.Plan, error) {
