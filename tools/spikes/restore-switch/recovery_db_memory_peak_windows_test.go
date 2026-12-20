@@ -14,6 +14,24 @@ import (
 
 func BenchmarkRecoveryFixtureMemoryDBPeak(b *testing.B) {
 	ctx := b.Context()
+	path, size := createMemoryPeakFixture(b)
+	before := readFixtureProcessMemory(b)
+	for b.Loop() {
+		input, err := os.ReadFile(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		output := memoryDBFixture(b, ctx, input, "UPDATE fixture SET payload=x'7878'", "7878")
+		if int64(len(output)) != size {
+			b.Fatalf("output size %d, expected %d", len(output), size)
+		}
+	}
+	reportFixtureProcessMemory(b, size, before)
+}
+
+func createMemoryPeakFixture(b *testing.B) (string, int64) {
+	b.Helper()
+	ctx := b.Context()
 	const pageSize = 4096
 	const pages = backup.MaxDatabaseBytes / pageSize
 	path := filepath.Join(b.TempDir(), "fixture.sqlite")
@@ -40,20 +58,14 @@ CREATE TABLE filler(payload BLOB);`); err != nil {
 	if file.Size() > backup.MaxDatabaseBytes || file.Size() < backup.MaxDatabaseBytes-pageSize*4 {
 		b.Fatalf("unexpected fixture size %d", file.Size())
 	}
-	before := readFixtureProcessMemory(b)
-	for b.Loop() {
-		input, err := os.ReadFile(path)
-		if err != nil {
-			b.Fatal(err)
-		}
-		output := memoryDBFixture(b, ctx, input, "UPDATE fixture SET payload=x'7878'", "7878")
-		if int64(len(output)) != file.Size() {
-			b.Fatalf("output size %d, expected %d", len(output), file.Size())
-		}
-	}
+	return path, file.Size()
+}
+
+func reportFixtureProcessMemory(b *testing.B, size int64, before fixtureProcessMemory) {
+	b.Helper()
 	after := readFixtureProcessMemory(b)
 	const mib = 1 << 20
-	b.ReportMetric(float64(file.Size()), "input_bytes")
+	b.ReportMetric(float64(size), "input_bytes")
 	b.ReportMetric(float64(before.peakWorkingSetSize)/mib, "setup_peak_ws_MiB")
 	b.ReportMetric(float64(before.peakCommitCharge)/mib, "setup_peak_commit_MiB")
 	b.ReportMetric(float64(after.peakWorkingSetSize)/mib, "process_peak_ws_MiB")
