@@ -128,6 +128,8 @@ func TestRecoveryProcessHelper(t *testing.T) {
 		runPartialMemoryWriteback(t, root)
 	case "interrupted-db-journal":
 		runInterruptedDiskJournal(t, root)
+	case "interrupted-memory-journal-vfs":
+		runInterruptedMemoryJournalVFS(t, root)
 	case "recover-partial-db-writeback", "recover-interrupted-db-journal":
 		lock, err := platform.AcquireStorageLock(root)
 		if err != nil {

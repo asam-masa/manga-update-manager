@@ -38,6 +38,11 @@ func TestRecoveryAfterPartialMemoryWriteback(t *testing.T) {
 		!bytes.Equal(observed[:cut], updated[:cut]) || !bytes.Equal(observed[cut:], original[cut:]) {
 		t.Fatal("expected the partially rewritten DB after child termination")
 	}
+	checkInterruptedRestoreRollback(t, ctx, root, plan, workspace, database, observed)
+}
+
+func checkInterruptedRestoreRollback(t *testing.T, ctx context.Context, root string, plan *restore.Plan, workspace, database string, observed []byte) {
+	t.Helper()
 	if _, err := os.Lstat(filepath.Join(root, "manga.sqlite")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("live DB before recovery: %v", err)
 	}

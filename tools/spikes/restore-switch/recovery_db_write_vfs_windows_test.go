@@ -25,6 +25,7 @@ type heldFixtureVFS struct {
 	writes      int
 	syncs       int
 	journalOpen int
+	afterWrite  func([]byte)
 }
 
 var heldWriteFixture heldFixtureVFS
@@ -159,6 +160,9 @@ func heldFixtureWrite(_ *libc.TLS, _, in uintptr, size int32, offset int64) int3
 		return sqlite.SQLITE_IOERR_WRITE
 	}
 	heldWriteFixture.writes++
+	if heldWriteFixture.afterWrite != nil {
+		heldWriteFixture.afterWrite(buffer)
+	}
 	return sqlite.SQLITE_OK
 }
 
