@@ -26,6 +26,19 @@ type heldFixtureVFS struct {
 	syncs       int
 	journalOpen int
 	afterWrite  func([]byte)
+	fail        func(string) error
+	firstFault  error
+}
+
+func (v *heldFixtureVFS) injectFault(operation string) bool {
+	if v.fail == nil {
+		return false
+	}
+	err := v.fail(operation)
+	if err != nil && v.firstFault == nil {
+		v.firstFault = err
+	}
+	return err != nil
 }
 
 var heldWriteFixture heldFixtureVFS
@@ -60,6 +73,9 @@ func registerHeldWriteFixture(t testing.TB, file *os.File) {
 	heldWriteMethods = sqlite.Tsqlite3_io_methods{FiVersion: 1}
 	fixtureCallback(&heldWriteMethods.FxClose, func(_ *libc.TLS, _ uintptr) int32 {
 		heldWriteFixture.open = false
+		if heldWriteFixture.injectFault("close") {
+			return sqlite.SQLITE_IOERR_CLOSE
+		}
 		return sqlite.SQLITE_OK
 	})
 	fixtureCallback(&heldWriteMethods.FxRead, heldFixtureRead)
@@ -155,6 +171,9 @@ func heldFixtureRead(_ *libc.TLS, _, out uintptr, size int32, offset int64) int3
 }
 
 func heldFixtureWrite(_ *libc.TLS, _, in uintptr, size int32, offset int64) int32 {
+	if heldWriteFixture.injectFault("write") {
+		return sqlite.SQLITE_IOERR_WRITE
+	}
 	buffer := unsafe.Slice(fixtureAddress[byte](in), int(size))
 	if n, err := heldWriteFixture.file.WriteAt(buffer, offset); err != nil || n != len(buffer) {
 		return sqlite.SQLITE_IOERR_WRITE
@@ -174,6 +193,9 @@ func heldFixtureTruncate(_ *libc.TLS, _ uintptr, size int64) int32 {
 }
 
 func heldFixtureSync(_ *libc.TLS, _ uintptr, _ int32) int32 {
+	if heldWriteFixture.injectFault("sync") {
+		return sqlite.SQLITE_IOERR_FSYNC
+	}
 	if err := heldWriteFixture.file.Sync(); err != nil {
 		return sqlite.SQLITE_IOERR_FSYNC
 	}
