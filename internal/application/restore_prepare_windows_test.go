@@ -342,11 +342,43 @@ func TestPublishPreparedRestoreRetiresOriginalsAndPlacesImages(t *testing.T) {
 			if err := platform.RetireRestoreOriginals(ctx, fixture.root, plan); err == nil {
 				t.Fatal("retirement without a published plan succeeded")
 			}
+			if _, err := prepared.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase); !errors.Is(err, platform.ErrRestoreDatabaseWriteUnavailable) {
+				t.Fatalf("write before placement: %v", err)
+			}
 			if got := completedSQLTestIdentity(t, db); got != oldDB {
 				t.Fatalf("unpublished plan replaced old DB: %v", got)
 			}
 			stop := errors.New("stop before placing the prepared DB")
-			result, err := prepared.publishPlanRetireAndSwitch(ctx, fixture.root, func(ctx context.Context, plan restore.Plan) error {
+			var borrow platform.RestoreDatabaseWriteIO
+			result, err := prepared.publishPlanRetireAndSwitch(ctx, fixture.root, func(ctx context.Context, plan restore.Plan, use platform.RestoreDatabaseWriteIO) (bool, error) {
+				borrow = use
+				reserveResult := make(chan error, 1)
+				go func() {
+					_, err := prepared.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase)
+					reserveResult <- err
+				}()
+				cleanupResult := make(chan error, 1)
+				go func() {
+					_, err := prepared.preparation.Cleanup(nil)
+					cleanupResult <- err
+				}()
+				if err := <-reserveResult; !errors.Is(err, platform.ErrRestoreDatabaseWriteInUse) {
+					t.Fatalf("second write reservation: %v", err)
+				}
+				if err := <-cleanupResult; !errors.Is(err, platform.ErrRestoreDatabaseWriteInUse) {
+					t.Fatalf("cleanup while borrowed: %v", err)
+				}
+				if _, err := use.WriteAt([]byte("X"), 0); err != nil {
+					return true, err
+				}
+				return true, use.Sync()
+			}, func(ctx context.Context, plan restore.Plan) error {
+				if _, err := borrow.Size(); !errors.Is(err, os.ErrClosed) {
+					t.Fatalf("write reservation outlived update: %v", err)
+				}
+				if _, err := prepared.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase); !errors.Is(err, platform.ErrRestoreDatabaseWriteUnavailable) {
+					t.Fatalf("reused write permit: %v", err)
+				}
 				retired := filepath.Join(fixture.root, "restore-retired", plan.RestoreID)
 				if got := completedSQLTestIdentity(t, filepath.Join(retired, "manga.sqlite")); got != oldDB {
 					t.Fatalf("retired DB identity: %v", got)
@@ -371,7 +403,8 @@ func TestPublishPreparedRestoreRetiresOriginalsAndPlacesImages(t *testing.T) {
 						t.Fatalf("placed image identity: %v", got)
 					}
 				}
-				wantDB := fixture.bodies[fixture.manifest.Database.Path]
+				wantDB := bytes.Clone(fixture.bodies[fixture.manifest.Database.Path])
+				wantDB[0] = 'X'
 				gotDB := make([]byte, len(wantDB))
 				if n, err := prepared.files[0].Reader.ReadAt(gotDB, 0); err != nil || n != len(wantDB) || !bytes.Equal(gotDB, wantDB) {
 					t.Fatalf("retained DB: read %d bytes, %v", n, err)

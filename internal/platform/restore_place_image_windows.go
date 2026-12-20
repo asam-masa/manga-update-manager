@@ -20,6 +20,12 @@ func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory s
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.writeUse != nil || p.writeReleaseErr != nil {
+		return errors.Join(ErrRestoreDatabaseWriteInUse, p.writeReleaseErr)
+	}
+	if p.writeDB != nil || p.writeStarted {
+		return ErrRestoreDatabaseWriteUnavailable
+	}
 	held, err := p.matchPlanFilesLocked(ctx, plan)
 	if err != nil {
 		return err
@@ -27,6 +33,12 @@ func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory s
 	if directory != filepath.Dir(p.work.Path()) {
 		return ErrBackupWorkDirectoryIdentity
 	}
+	verified := false
+	defer func() {
+		if verified && err == nil {
+			p.writeDB = held[plan.NewDatabase]
+		}
+	}()
 	guard, err := HoldBackupDirectory(ctx, filepath.Join(directory, restore.ActiveDirectory))
 	if err != nil {
 		return err
@@ -54,7 +66,11 @@ func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory s
 	if err := verifyCreatedRestoreDestinationChild(ctx, storage, covers, "covers"); err != nil {
 		return err
 	}
-	return verifyRestoreRecordParent(storage, directory)
+	if err := verifyRestoreRecordParent(storage, directory); err != nil {
+		return err
+	}
+	verified = true
+	return nil
 }
 
 // checkPlacedImages borrows covers and the preparation's workspace while
