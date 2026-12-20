@@ -42,7 +42,7 @@ func fixtureAddress[T any](address uintptr) *T {
 	return *(**T)(unsafe.Pointer(&address))
 }
 
-func registerHeldWriteFixture(t *testing.T, file *os.File) {
+func registerHeldWriteFixture(t testing.TB, file *os.File) {
 	t.Helper()
 	tls := libc.NewTLS()
 	t.Cleanup(tls.Close)
