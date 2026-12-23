@@ -30,6 +30,7 @@ type restoreWriteVFS struct {
 	size, limit    int64
 	view           *restoreWriteView
 	opened, closed bool
+	registered     bool
 	fault          error
 }
 
