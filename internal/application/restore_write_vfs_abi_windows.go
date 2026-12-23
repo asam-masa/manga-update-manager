@@ -122,6 +122,9 @@ func restoreWriteABIOpen(_ *libc.TLS, vfs, name, file uintptr, flags int32, out 
 		return sqlite.SQLITE_CANTOPEN
 	}
 	restoreWriteFiles.Store(file, view)
+	view.owner.mu.Lock()
+	view.owner.abiView = restoreSQLAcquired
+	view.owner.mu.Unlock()
 	libc.AssignPtrUintptr(file, uintptr(unsafe.Pointer(restoreWriteMethods)))
 	if out != 0 {
 		libc.AssignPtrInt32(out, flags)
@@ -172,11 +175,34 @@ func newRestoreWriteMethods() *sqlite.Tsqlite3_io_methods {
 }
 
 func restoreWriteABIClose(_ *libc.TLS, file uintptr) int32 {
+	return closeRestoreWriteABIFile(file, (*restoreWriteView).Close)
+}
+
+func closeRestoreWriteABIFile(file uintptr, closeView func(*restoreWriteView) error) int32 {
 	value, ok := restoreWriteFiles.LoadAndDelete(file)
-	if !ok || value.(*restoreWriteView).Close() != nil {
+	if !ok {
 		return sqlite.SQLITE_IOERR_CLOSE
 	}
+	view := value.(*restoreWriteView)
+	err := closeView(view)
+	vfs := view.owner
+	vfs.mu.Lock()
+	defer vfs.mu.Unlock()
+	if err != nil {
+		vfs.abiView = restoreSQLUnknown
+		vfs.abiCloseErr = fmt.Errorf("restore write VFS xClose: %w", err)
+		return sqlite.SQLITE_IOERR_CLOSE
+	}
+	vfs.abiView = restoreSQLReleased
 	return sqlite.SQLITE_OK
+}
+
+// viewRelease reports the SQLite file callback outcome, independently of
+// connection shutdown and VFS unregistration.
+func (r *registeredRestoreWriteVFS) viewRelease() (restoreSQLResource, error) {
+	r.vfs.mu.Lock()
+	defer r.vfs.mu.Unlock()
+	return r.vfs.abiView, r.vfs.abiCloseErr
 }
 
 func restoreWriteABIRead(_ *libc.TLS, file, out uintptr, size int32, offset int64) int32 {
