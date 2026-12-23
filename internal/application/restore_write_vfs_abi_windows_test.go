@@ -85,13 +85,20 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "UPDATE fixture SET value=2"); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Close(); err != nil {
+		release := restoreWriteSQLRelease{
+			db: db, registration: registration,
+			dbState: restoreSQLAcquired, vfsState: restoreSQLAcquired,
+		}
+		if err := release.release(nil); err != nil {
 			t.Fatal(err)
+		}
+		if release.dbState != restoreSQLReleased || release.vfsState != restoreSQLReleased || registration.address != 0 {
+			t.Fatalf("SQL resources still held: %+v", release)
 		}
 		if state, err := registration.viewRelease(); state != restoreSQLReleased || err != nil {
 			t.Fatalf("closed view: state=%v err=%v", state, err)
 		}
-		if err := errors.Join(registration.Close(), vfs.Fault()); err != nil {
+		if err := vfs.Fault(); err != nil {
 			t.Fatal(err)
 		}
 	}
