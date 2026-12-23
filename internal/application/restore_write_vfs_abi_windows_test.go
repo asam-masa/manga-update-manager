@@ -1,7 +1,9 @@
 package application
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"net/url"
 	"os"
@@ -9,7 +11,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
-	sqlite "modernc.org/sqlite/lib"
+	"modernc.org/sqlite"
+	sqliteABI "modernc.org/sqlite/lib"
 )
 
 func TestRegisteredRestoreWriteVFS(t *testing.T) {
@@ -105,6 +108,45 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 	if _, err := held.Stat(); err != nil {
 		t.Fatalf("VFS closed the borrowed handle: %v", err)
 	}
+	t.Run("write session", func(t *testing.T) {
+		s, err := openRestoreWriteSQL(t.Context(), restoreWriteFixture{held}, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.conn == nil || s.rows != nil || s.shutdown.dbState != restoreSQLAcquired {
+			t.Fatalf("session is not ready: %+v", s.shutdown)
+		}
+		if err := s.close(); err != nil || s.shutdown.vfsState != restoreSQLReleased {
+			t.Fatalf("session release: state=%v err=%v", s.shutdown.vfsState, err)
+		}
+	})
+	t.Run("connection outcome unknown", func(t *testing.T) {
+		fault := errors.New("synthetic connection failure")
+		s, err := openRestoreWriteSQLWith(t.Context(), restoreWriteFixture{held}, 1<<20, func(string) (driver.Conn, error) {
+			return nil, fault
+		})
+		if s.shutdown.registration == nil {
+			t.Fatalf("registration was not acquired: %v", err)
+		}
+		// The stub is known never to have touched SQLite.
+		t.Cleanup(func() { _ = s.shutdown.registration.Close() })
+		if !errors.Is(err, fault) || s.shutdown.err == nil || s.shutdown.dbState != restoreSQLUnknown ||
+			s.shutdown.vfsState != restoreSQLAcquired || s.shutdown.registration.address == 0 {
+			t.Fatalf("connection failure lost registration or cause: state=%+v err=%v", s.shutdown, err)
+		}
+	})
+	t.Run("cancel after connection", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s, err := openRestoreWriteSQLWith(ctx, restoreWriteFixture{held}, 1<<20, func(dsn string) (driver.Conn, error) {
+			conn, err := (&sqlite.Driver{}).Open(dsn)
+			cancel()
+			return conn, err
+		})
+		if !errors.Is(err, context.Canceled) || s.shutdown.dbState != restoreSQLReleased || s.shutdown.vfsState != restoreSQLReleased {
+			t.Fatalf("cancellation did not finish release: state=%+v err=%v", s.shutdown, err)
+		}
+	})
 }
 
 func TestRestoreWriteABICloseFailureRetainsBorrow(t *testing.T) {
@@ -133,10 +175,10 @@ func TestRestoreWriteABICloseFailureRetainsBorrow(t *testing.T) {
 	failure := errors.New("view close outcome unknown")
 	if rc := closeRestoreWriteABIFile(file, func(view *restoreWriteView) error {
 		return errors.Join(view.Close(), failure)
-	}); rc != sqlite.SQLITE_IOERR_CLOSE {
+	}); rc != sqliteABI.SQLITE_IOERR_CLOSE {
 		t.Fatalf("SQLite close result=%v", rc)
 	}
-	if rc := restoreWriteABIClose(nil, file); rc != sqlite.SQLITE_IOERR_CLOSE {
+	if rc := restoreWriteABIClose(nil, file); rc != sqliteABI.SQLITE_IOERR_CLOSE {
 		t.Fatalf("SQLite close retried: result=%v", rc)
 	}
 	if state, err := registration.viewRelease(); state != restoreSQLUnknown || !errors.Is(err, failure) {
