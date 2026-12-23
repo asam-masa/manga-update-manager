@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+	sqlite "modernc.org/sqlite/lib"
 )
 
 func TestRegisteredRestoreWriteVFS(t *testing.T) {
@@ -44,6 +45,9 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = registration.Close() })
+		if state, err := registration.viewRelease(); state != restoreSQLNotAcquired || err != nil {
+			t.Fatalf("view before open: state=%v err=%v", state, err)
+		}
 		if _, err := registerRestoreWriteVFS(vfs); !errors.Is(err, errRestoreWriteVFSInUse) {
 			t.Fatalf("re-registered the same VFS: %v", err)
 		}
@@ -68,6 +72,9 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 		if err := registration.Close(); !errors.Is(err, errRestoreWriteVFSInUse) {
 			t.Fatalf("unregistered an active VFS: %v", err)
 		}
+		if state, err := registration.viewRelease(); state != restoreSQLAcquired || err != nil {
+			t.Fatalf("active view: state=%v err=%v", state, err)
+		}
 		if _, err := db.ExecContext(ctx, "UPDATE fixture SET value=9"); err == nil {
 			t.Fatal("disk journal update unexpectedly succeeded")
 		}
@@ -81,11 +88,54 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
+		if state, err := registration.viewRelease(); state != restoreSQLReleased || err != nil {
+			t.Fatalf("closed view: state=%v err=%v", state, err)
+		}
 		if err := errors.Join(registration.Close(), vfs.Fault()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := held.Stat(); err != nil {
 		t.Fatalf("VFS closed the borrowed handle: %v", err)
+	}
+}
+
+func TestRestoreWriteABICloseFailureRetainsBorrow(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("DB"); err != nil {
+		t.Fatal(err)
+	}
+	vfs, err := newRestoreWriteVFS(t.Context(), restoreWriteFixture{f}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := vfs.Open(restoreSQLName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use a synthetic ABI entry, without allocating a native registration.
+	const file, registrationAddress = uintptr(1), uintptr(2)
+	vfs.abiView = restoreSQLAcquired
+	registration := &registeredRestoreWriteVFS{vfs: vfs, address: registrationAddress}
+	restoreWriteFiles.Store(file, view)
+	t.Cleanup(func() { restoreWriteFiles.Delete(file) })
+	failure := errors.New("view close outcome unknown")
+	if rc := closeRestoreWriteABIFile(file, func(view *restoreWriteView) error {
+		return errors.Join(view.Close(), failure)
+	}); rc != sqlite.SQLITE_IOERR_CLOSE {
+		t.Fatalf("SQLite close result=%v", rc)
+	}
+	if rc := restoreWriteABIClose(nil, file); rc != sqlite.SQLITE_IOERR_CLOSE {
+		t.Fatalf("SQLite close retried: result=%v", rc)
+	}
+	if state, err := registration.viewRelease(); state != restoreSQLUnknown || !errors.Is(err, failure) {
+		t.Fatalf("failed view: state=%v err=%v", state, err)
+	}
+	if err := registration.Close(); !errors.Is(err, failure) || registration.address != registrationAddress || vfs.db == nil {
+		t.Fatalf("lost registration or borrow after close failure: err=%v", err)
 	}
 }

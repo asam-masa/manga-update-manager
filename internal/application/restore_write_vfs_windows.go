@@ -32,6 +32,8 @@ type restoreWriteVFS struct {
 	opened, closed bool
 	registered     bool
 	fault          error
+	abiView        restoreSQLResource
+	abiCloseErr    error
 }
 
 func newRestoreWriteVFS(ctx context.Context, db restoreWriteDatabase, limit int64) (*restoreWriteVFS, error) {
@@ -74,7 +76,10 @@ func (v *restoreWriteVFS) Open(name string) (*restoreWriteView, error) {
 func (v *restoreWriteVFS) Close() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.view != nil {
+	if v.abiCloseErr != nil {
+		return v.abiCloseErr
+	}
+	if v.view != nil || v.abiView == restoreSQLAcquired {
 		return errRestoreWriteVFSInUse
 	}
 	v.closed = true
