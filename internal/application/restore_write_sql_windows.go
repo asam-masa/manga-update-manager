@@ -15,20 +15,21 @@ import (
 // The caller owns the write borrow and holds this session if shutdown cannot
 // be confirmed. A connection is usable only after open returns without error.
 type restoreWriteSQLSession struct {
-	vfs        *restoreWriteVFS
-	conn       driver.Conn
-	rows       driver.Rows
-	shutdown   restoreWriteSQLRelease
-	operation  error
-	contextErr error
-	ioErr      error
-	rowsErr    error
-	pendingTx  driver.Tx
-	txErr      error
+	vfs              *restoreWriteVFS
+	conn             driver.Conn
+	rows             driver.Rows
+	shutdown         restoreWriteSQLRelease
+	operation        error
+	contextErr       error
+	ioErr            error
+	rowsErr          error
+	pendingTx        driver.Tx
+	txErr            error
+	readback         restoreSQLResult
+	retainedReadback *restoreSQLSession
 }
 
-// The caller keeps the returned session and borrow if shutdown.err is set.
-// Successful shutdown alone does not permit placement or completion.
+// The caller keeps the returned session and borrow if releaseError is non-nil.
 func updateRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit int64, updates []storage.RestoreCoverIdentityUpdate) (*restoreWriteSQLSession, error) {
 	s, err := openRestoreWriteSQL(ctx, db, limit)
 	if err != nil {
@@ -38,7 +39,15 @@ func updateRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit i
 	releaseErr := s.close()
 	s.ioErr = s.vfs.Fault()
 	s.contextErr = ctx.Err()
-	return s, errors.Join(s.operation, s.ioErr, s.contextErr, releaseErr)
+	if err := errors.Join(s.operation, s.ioErr, s.contextErr, releaseErr); err != nil {
+		return s, err
+	}
+	s.readback, s.retainedReadback = readBackUpdatedRestoreSQL(ctx, db, limit, updates, preparedRestoreSQLOps())
+	return s, s.readback.err()
+}
+
+func (s *restoreWriteSQLSession) releaseError() error {
+	return errors.Join(s.shutdown.err, s.readback.ReleaseErr)
 }
 
 func openRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit int64) (*restoreWriteSQLSession, error) {
