@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -174,8 +175,19 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 		updates[1].Expected = original
 		// This can succeed only if the first update above was rolled back.
 		s, err = updateRestoreWriteSQL(t.Context(), restoreWriteFixture{held}, 1<<20, updates)
-		if err != nil || s.shutdown.vfsState != restoreSQLReleased {
+		if err != nil || s.shutdown.vfsState != restoreSQLReleased || s.readback.VFS != restoreSQLReleased {
 			t.Fatalf("commit and release: release=%+v err=%v", s.shutdown, err)
+		}
+		wrong := append([]storage.RestoreCoverIdentityUpdate(nil), updates...)
+		wrong[1].Expected.SHA256[0] ^= 1
+		mismatch, retained := readBackUpdatedRestoreSQL(t.Context(), restoreWriteFixture{held}, 1<<20, wrong, preparedRestoreSQLOps())
+		if !errors.Is(mismatch.err(), errUpdatedRestoreCover) || mismatch.VFS != restoreSQLReleased || retained != nil {
+			t.Fatalf("readback mismatch: result=%+v", mismatch)
+		}
+		syncFault := errors.New("synthetic readback sync failure")
+		failed, retained := readBackUpdatedRestoreSQL(t.Context(), restoreWriteSyncFault{restoreWriteFixture{held}, syncFault}, 1<<20, updates, preparedRestoreSQLOps())
+		if !errors.Is(failed.err(), syncFault) || failed.VFS != restoreSQLNotAcquired || retained != nil {
+			t.Fatalf("readback sync failure: result=%+v", failed)
 		}
 		for i := range updates {
 			updates[i].Expected.VolumeSerial, updates[i].Expected.FileID = updates[i].VolumeSerial, updates[i].FileID
@@ -210,8 +222,42 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 		})
 		if !errors.Is(err, syncErr) || s.operation == nil || s.txErr == nil || s.pendingTx == nil ||
 			s.shutdown.err == nil || s.shutdown.dbState != restoreSQLAcquired ||
-			s.shutdown.vfsState != restoreSQLAcquired || s.shutdown.registration.address == 0 {
+			s.shutdown.vfsState != restoreSQLAcquired || s.shutdown.registration.address == 0 ||
+			s.readback.VFS != restoreSQLNotAcquired {
 			t.Fatalf("commit sync failure lost cause or hold: release=%+v err=%v", s.shutdown, err)
+		}
+	})
+	t.Run("unconfirmed readback release", func(t *testing.T) {
+		borrow := restoreWriteFixture{held}
+		size, err := borrow.Size()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fault := errors.New("synthetic readback rows close failure")
+		registration := &restoreSQLTestCloser{}
+		queries := 0
+		rows := &restoreSQLTestRows{next: func() error { return io.EOF }, close: func() error { return fault }}
+		ops := restoreSQLOps{
+			register: func(fs *restoreSQLFS) (string, io.Closer, error) {
+				if fs.reader != borrow || fs.size != size {
+					t.Fatal("readback did not use the current held file and size")
+				}
+				return "fixtureVFS", registration, nil
+			},
+			connect: func(string) (driver.Conn, error) {
+				return restoreSQLTestConn{query: func() (driver.Rows, error) {
+					queries++
+					return rows, nil
+				}, close: func() error { return nil }}, nil
+			},
+		}
+		updates := []storage.RestoreCoverIdentityUpdate{{ID: ids[0]}, {ID: ids[1]}}
+		result, retained := readBackUpdatedRestoreSQL(t.Context(), borrow, 1<<20, updates, ops)
+		s := restoreWriteSQLSession{readback: result, retainedReadback: retained}
+		if !errors.Is(s.releaseError(), fault) || !errors.Is(result.OperationErr, errUpdatedRestoreCover) ||
+			result.DB != restoreSQLUnknown || registration.calls != 0 || queries != 1 || retained == nil ||
+			retained.rows != rows || retained.vfs != registration || retained.fs.reader != borrow {
+			t.Fatalf("readback release did not preserve causes and resources: result=%+v, queries=%d", result, queries)
 		}
 	})
 }
