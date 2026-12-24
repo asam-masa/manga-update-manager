@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +20,7 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/backup"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"github.com/asam-masa/manga-update-manager/internal/storage"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,6 +29,85 @@ type restoreFixture struct {
 	archive      []byte
 	manifest     backup.Manifest
 	bodies       map[string][]byte
+}
+
+func TestPublishPlanWithDatabaseUpdate(t *testing.T) {
+	ctx := t.Context()
+	id := strings.Repeat("1", 32)
+	image := []byte("synthetic image")
+	info := storage.ManagedCoverInfo{ByteSize: int64(len(image)), SHA256: sha256.Sum256(image)}
+	path := filepath.Join(t.TempDir(), "seed.sqlite")
+	uri := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(path), RawQuery: "mode=rwc"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, schemaErr := db.ExecContext(ctx, `CREATE TABLE managed_covers(
+id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id TEXT, byte_size INTEGER, sha256 BLOB)`)
+	if schemaErr == nil {
+		_, schemaErr = db.ExecContext(ctx, "INSERT INTO managed_covers VALUES (?, ?, 'ready', ?, ?, ?, ?)",
+			id, "covers/"+id+".png", strings.Repeat("0", 16), strings.Repeat("0", 32), info.ByteSize, info.SHA256[:])
+	}
+	if err := errors.Join(schemaErr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"verified", "missing input", "stored identity differs"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newRestoreFixtureWithDB(t, body)
+			lock, err := platform.AcquireStorageLock(fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Close() })
+			liveDB := filepath.Join(fixture.root, "manga.sqlite")
+			if err := os.WriteFile(liveDB, []byte("old DB"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := PrepareRestore(ctx, fixture.source, fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = prepared.preparation.Cleanup(nil) })
+			expected := map[string]storage.ManagedCoverInfo{id: info}
+			want := storage.ErrInvalidManagedCover
+			stop := errors.New("stop before database placement")
+			switch mode {
+			case "verified":
+				want = stop
+			case "missing input":
+				delete(expected, id)
+			case "stored identity differs":
+				stale := info
+				stale.FileID[0] = 1
+				expected[id] = stale
+			}
+			called := false
+			result, err := prepared.publishPlanWithDatabaseUpdate(ctx, fixture.root, expected, 1<<20,
+				func(ctx context.Context, plan restore.Plan) error {
+					called = true
+					if _, err := prepared.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase); !errors.Is(err, platform.ErrRestoreDatabaseWriteUnavailable) {
+						t.Fatalf("write reservation still available: %v", err)
+					}
+					return stop
+				})
+			if !errors.Is(err, want) || called != (mode == "verified") || result.MayHavePublishedPlan() != (mode != "missing input") {
+				t.Fatalf("switch result=%+v, called=%v, err=%v", result, called, err)
+			}
+			if _, err := os.Stat(filepath.Join(fixture.root, "restore-active", "complete.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("completion record after stop: %v", err)
+			}
+			if mode == "missing input" {
+				got, err := os.ReadFile(liveDB)
+				if err != nil || string(got) != "old DB" {
+					t.Fatalf("preflight changed the live database: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func newRestoreFixture(t *testing.T) restoreFixture {

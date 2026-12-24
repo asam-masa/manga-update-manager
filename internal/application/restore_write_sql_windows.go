@@ -29,7 +29,8 @@ type restoreWriteSQLSession struct {
 	retainedReadback *restoreSQLSession
 }
 
-// The caller keeps the returned session and borrow if releaseError is non-nil.
+// If releaseError is non-nil, the caller preserves the session and the
+// original preparation hold. Ending the borrow revokes further I/O.
 func updateRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit int64, updates []storage.RestoreCoverIdentityUpdate) (*restoreWriteSQLSession, error) {
 	s, err := openRestoreWriteSQL(ctx, db, limit)
 	if err != nil {
