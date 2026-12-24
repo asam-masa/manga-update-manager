@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/asam-masa/manga-update-manager/internal/storage"
 	"golang.org/x/sys/windows"
 	"modernc.org/sqlite"
 	sqliteABI "modernc.org/sqlite/lib"
@@ -24,6 +26,18 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, seedErr := seed.ExecContext(ctx, "CREATE TABLE fixture(value INTEGER); INSERT INTO fixture VALUES(1)")
+	if seedErr == nil {
+		_, seedErr = seed.ExecContext(ctx, `CREATE TABLE managed_covers(
+id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id TEXT, byte_size INTEGER, sha256 BLOB)`)
+	}
+	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32)}
+	original := storage.ManagedCoverInfo{ByteSize: 1}
+	for _, id := range ids {
+		if seedErr == nil {
+			_, seedErr = seed.ExecContext(ctx, "INSERT INTO managed_covers VALUES (?, ?, 'ready', ?, ?, ?, ?)",
+				id, "covers/"+id+".png", strings.Repeat("0", 16), strings.Repeat("0", 32), original.ByteSize, original.SHA256[:])
+		}
+	}
 	if err := errors.Join(seedErr, seed.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +161,67 @@ func TestRegisteredRestoreWriteVFS(t *testing.T) {
 			t.Fatalf("cancellation did not finish release: state=%+v err=%v", s.shutdown, err)
 		}
 	})
+	t.Run("cover transaction", func(t *testing.T) {
+		updates := []storage.RestoreCoverIdentityUpdate{
+			{ID: ids[0], Expected: original, VolumeSerial: 1, FileID: [16]byte{1}},
+			{ID: ids[1], Expected: original, VolumeSerial: 1, FileID: [16]byte{2}},
+		}
+		updates[1].Expected.ByteSize++
+		s, err := updateRestoreWriteSQL(t.Context(), restoreWriteFixture{held}, 1<<20, updates)
+		if !errors.Is(err, storage.ErrInvalidManagedCover) || s.shutdown.vfsState != restoreSQLReleased {
+			t.Fatalf("mismatching second row: release=%+v err=%v", s.shutdown, err)
+		}
+		updates[1].Expected = original
+		// This can succeed only if the first update above was rolled back.
+		s, err = updateRestoreWriteSQL(t.Context(), restoreWriteFixture{held}, 1<<20, updates)
+		if err != nil || s.shutdown.vfsState != restoreSQLReleased {
+			t.Fatalf("commit and release: release=%+v err=%v", s.shutdown, err)
+		}
+		for i := range updates {
+			updates[i].Expected.VolumeSerial, updates[i].Expected.FileID = updates[i].VolumeSerial, updates[i].FileID
+		}
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if s, err = updateRestoreWriteSQL(cancelled, restoreWriteFixture{held}, 1<<20, updates); !errors.Is(err, context.Canceled) ||
+			s.shutdown.vfsState != restoreSQLNotAcquired {
+			t.Fatalf("cancelled update: release=%+v err=%v", s.shutdown, err)
+		}
+		// Match both committed values after reopening only the logical VFS.
+		if s, err = updateRestoreWriteSQL(t.Context(), restoreWriteFixture{held}, 1<<20, updates); err != nil ||
+			s.shutdown.vfsState != restoreSQLReleased {
+			t.Fatalf("committed identity mismatch: release=%+v err=%v", s.shutdown, err)
+		}
+		syncErr := errors.New("synthetic commit sync failure")
+		updates[0].FileID = [16]byte{3}
+		s, err = updateRestoreWriteSQL(t.Context(), restoreWriteSyncFault{restoreWriteFixture{held}, syncErr}, 1<<20, updates)
+		// Dispose of the isolated fixture after observing the production stop.
+		t.Cleanup(func() {
+			if s.conn != nil {
+				if err := s.conn.Close(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			if registration := s.shutdown.registration; registration != nil {
+				if err := registration.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		if !errors.Is(err, syncErr) || s.operation == nil || s.txErr == nil || s.pendingTx == nil ||
+			s.shutdown.err == nil || s.shutdown.dbState != restoreSQLAcquired ||
+			s.shutdown.vfsState != restoreSQLAcquired || s.shutdown.registration.address == 0 {
+			t.Fatalf("commit sync failure lost cause or hold: release=%+v err=%v", s.shutdown, err)
+		}
+	})
 }
+
+type restoreWriteSyncFault struct {
+	restoreWriteFixture
+	err error
+}
+
+func (f restoreWriteSyncFault) Sync() error { return f.err }
 
 func TestRestoreWriteABICloseFailureRetainsBorrow(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "fixture")

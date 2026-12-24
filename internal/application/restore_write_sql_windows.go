@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 
+	"github.com/asam-masa/manga-update-manager/internal/storage"
 	"modernc.org/sqlite"
 )
 
@@ -22,6 +23,22 @@ type restoreWriteSQLSession struct {
 	contextErr error
 	ioErr      error
 	rowsErr    error
+	pendingTx  driver.Tx
+	txErr      error
+}
+
+// The caller keeps the returned session and borrow if shutdown.err is set.
+// Successful shutdown alone does not permit placement or completion.
+func updateRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit int64, updates []storage.RestoreCoverIdentityUpdate) (*restoreWriteSQLSession, error) {
+	s, err := openRestoreWriteSQL(ctx, db, limit)
+	if err != nil {
+		return s, err
+	}
+	s.pendingTx, s.operation, s.txErr = storage.UpdateRestoreCoverIdentitiesOnDriver(ctx, s.conn, updates, s.vfs.Fault)
+	releaseErr := s.close()
+	s.ioErr = s.vfs.Fault()
+	s.contextErr = ctx.Err()
+	return s, errors.Join(s.operation, s.ioErr, s.contextErr, releaseErr)
 }
 
 func openRestoreWriteSQL(ctx context.Context, db restoreWriteDatabase, limit int64) (*restoreWriteSQLSession, error) {
@@ -121,5 +138,5 @@ func (s *restoreWriteSQLSession) configureJournal(ctx context.Context) (err erro
 }
 
 func (s *restoreWriteSQLSession) close() error {
-	return s.shutdown.release(s.rowsErr)
+	return s.shutdown.release(errors.Join(s.rowsErr, s.txErr))
 }
