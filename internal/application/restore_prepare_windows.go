@@ -48,6 +48,7 @@ type PreparedRestore struct {
 	sqlUse             *PreparedRestoreSQLUse
 	sqlReleaseErr      error
 	retainedSQL        *restoreSQLSession
+	retainedWriteSQL   *restoreWriteSQLSession
 	cleanupStarted     bool
 	planMayBePublished bool
 	cleanup            func(error) (platform.RestorePreparationCleanupResult, error)

@@ -6,15 +6,63 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strconv"
 
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/restore"
+	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
 type preparedRestorePlanFiles struct {
 	workspaceID string
 	database    restore.StagedFile
 	images      []restore.StagedImage
+}
+
+// publishPlanWithDatabaseUpdate requires the caller to hold the storage lock,
+// stop normal access, and supply the results of prepared DB/image validation.
+func (p *PreparedRestore) publishPlanWithDatabaseUpdate(ctx context.Context, directory string,
+	expected map[string]storage.ManagedCoverInfo, limit int64,
+	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
+	if p.manifest.Database.Size <= 0 || p.manifest.Database.Size > limit {
+		return platform.RestoreRecordSequenceResult{}, errRestoreWriteVFSBounds
+	}
+	if len(expected) != len(p.manifest.Images) {
+		return platform.RestoreRecordSequenceResult{}, storage.ErrInvalidManagedCover
+	}
+	validated := make(map[string]storage.ManagedCoverInfo, len(expected))
+	for _, image := range p.manifest.Images {
+		info, ok := expected[image.ID]
+		if !ok || info.ByteSize != image.Size || hex.EncodeToString(info.SHA256[:]) != image.SHA256 {
+			return platform.RestoreRecordSequenceResult{}, storage.ErrInvalidManagedCover
+		}
+		validated[image.ID] = info
+	}
+	return p.publishPlanRetireAndSwitch(ctx, directory,
+		func(ctx context.Context, plan restore.Plan, borrow platform.RestoreDatabaseWriteIO) (bool, error) {
+			updates := make([]storage.RestoreCoverIdentityUpdate, 0, len(plan.NewImages))
+			for _, image := range plan.NewImages {
+				info, ok := validated[image.ImageID]
+				volume, volumeErr := strconv.ParseUint(image.Identity.VolumeSerial, 16, 64)
+				var fileID [16]byte
+				if !ok || volumeErr != nil || len(image.Identity.FileID) != hex.EncodedLen(len(fileID)) {
+					return true, storage.ErrInvalidManagedCover
+				}
+				if _, err := hex.Decode(fileID[:], []byte(image.Identity.FileID)); err != nil {
+					return true, storage.ErrInvalidManagedCover
+				}
+				updates = append(updates, storage.RestoreCoverIdentityUpdate{
+					ID: image.ImageID, Expected: info, VolumeSerial: volume, FileID: fileID,
+				})
+			}
+			session, err := updateRestoreWriteSQL(ctx, borrow, limit, updates)
+			if session.releaseError() != nil {
+				// The switch callback already runs under p.mu.
+				p.retainedWriteSQL = session
+				return false, err
+			}
+			return true, err
+		}, switchAndVerify)
 }
 
 // observePlanFiles ties the retained staged files to the validated manifest
