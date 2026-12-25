@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"unsafe"
 
@@ -82,10 +83,14 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 				}
 			}
 			before := restoreWriteProcessMemory(b)
+			if limit := os.Getenv("RESTORE_TEST_PROCESS_COMMIT_MIB"); limit != "" {
+				limitRestoreWriteMeasurement(b, limit)
+			}
 			for b.Loop() {
 				session, err := updateRestoreWriteSQL(ctx, db, backup.MaxDatabaseBytes, updates)
 				if err != nil {
-					b.Fatalf("update: %v (release: %v)", err, session.releaseError())
+					b.Fatalf("update: %v (release: %v, written_bytes: %d, write VFS state: %d, read VFS state: %d)",
+						err, session.releaseError(), db.writes, session.shutdown.vfsState, session.readback.VFS)
 				}
 				for i := range updates {
 					u := &updates[i]
@@ -104,6 +109,34 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 			b.ReportMetric(float64(after.peakCommit)/mib, "process_peak_commit_MiB")
 			b.ReportMetric(float64(after.peakWorkingSet)/mib, "process_peak_ws_MiB")
 		})
+	}
+}
+
+// Apply only to this opt-in benchmark process after fixture setup.
+func limitRestoreWriteMeasurement(b *testing.B, value string) {
+	b.Helper()
+	mib, err := strconv.ParseUint(value, 10, strconv.IntSize-20)
+	if err != nil || mib == 0 {
+		b.Fatalf("invalid process commit limit %q", value)
+	}
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := windows.CloseHandle(job); err != nil {
+			b.Error(err)
+		}
+	})
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+	limits.ProcessMemoryLimit = uintptr(mib) << 20
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		b.Fatal(err)
+	}
+	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+		b.Fatal(err)
 	}
 }
 
