@@ -55,7 +55,7 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"verified", "missing input", "stored identity differs"} {
+	for _, mode := range []string{"verified", "missing input", "stored identity differs", "occupied destination"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := newRestoreFixtureWithDB(t, body)
 			lock, err := platform.AcquireStorageLock(fixture.root)
@@ -84,6 +84,8 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 				stale := info
 				stale.FileID[0] = 1
 				expected[id] = stale
+			case "occupied destination":
+				want = restore.ErrIncompletePlacement
 			}
 			called := false
 			result, err := prepared.publishPlanWithDatabaseUpdate(ctx, fixture.root, expected, 1<<20,
@@ -92,9 +94,15 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 					if _, err := prepared.preparation.BeginDatabaseWrite(ctx, plan.NewDatabase); !errors.Is(err, platform.ErrRestoreDatabaseWriteUnavailable) {
 						t.Fatalf("write reservation still available: %v", err)
 					}
+					if mode == "occupied destination" {
+						if err := os.WriteFile(liveDB, []byte("occupied"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						return prepared.preparation.PlaceRestoreDatabase(ctx, fixture.root, plan)
+					}
 					return stop
 				})
-			if !errors.Is(err, want) || called != (mode == "verified") || result.MayHavePublishedPlan() != (mode != "missing input") {
+			if !errors.Is(err, want) || called != (mode == "verified" || mode == "occupied destination") || result.MayHavePublishedPlan() != (mode != "missing input") {
 				t.Fatalf("switch result=%+v, called=%v, err=%v", result, called, err)
 			}
 			if _, err := os.Stat(filepath.Join(fixture.root, "restore-active", "complete.json")); !errors.Is(err, os.ErrNotExist) {
@@ -104,6 +112,12 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 				got, err := os.ReadFile(liveDB)
 				if err != nil || string(got) != "old DB" {
 					t.Fatalf("preflight changed the live database: %v", err)
+				}
+			}
+			if mode == "occupied destination" {
+				got, err := os.ReadFile(liveDB)
+				if err != nil || string(got) != "occupied" {
+					t.Fatalf("occupied destination changed: %v", err)
 				}
 			}
 		})

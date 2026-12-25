@@ -84,6 +84,9 @@ func (u *RestoreDatabaseWriteUse) End(confirmed bool, cause error) error {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if confirmed && cause == nil {
+		p.placeDB = state.file
+	}
 	state.file = nil
 	p.writeUse = nil
 	if !confirmed {

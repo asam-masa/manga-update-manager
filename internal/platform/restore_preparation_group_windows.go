@@ -42,6 +42,8 @@ type RestorePreparation struct {
 	writeStarted    bool
 	writeUse        *RestoreDatabaseWriteUse
 	writeReleaseErr error
+	writeRestoreID  string
+	placeDB         *RestorePreparationFile
 }
 
 type restorePreparationChild struct {
