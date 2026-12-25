@@ -17,22 +17,37 @@ import (
 
 // Run each size in a fresh process. Windows reports lifetime peaks.
 func BenchmarkRestoreWriteManyPages(b *testing.B) {
-	for _, count := range []int{1000, backup.MaxImages} {
-		b.Run(fmt.Sprintf("rows-%d", count), func(b *testing.B) {
+	for _, fixture := range []struct {
+		name                     string
+		count, pageSize, padding int
+		nearLimit                bool
+	}{
+		{"rows-1000", 1000, 4096, 3300, false},
+		{"rows-10000", backup.MaxImages, 4096, 3300, false},
+		{"near-limit-4KiB", backup.MaxImages, 4096, 3300, true},
+		{"near-limit-16KiB", backup.MaxImages, 16384, 15000, true},
+	} {
+		b.Run(fixture.name, func(b *testing.B) {
 			ctx := b.Context()
+			count := fixture.count
 			path := filepath.Join(b.TempDir(), "fixture.sqlite")
 			uri := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(path), RawQuery: "mode=rwc"}
 			seed, err := sql.Open("sqlite", uri.String())
 			if err != nil {
 				b.Fatal(err)
 			}
-			_, seedErr := seed.ExecContext(ctx, `PRAGMA page_size=4096;
-CREATE TABLE managed_covers(id TEXT PRIMARY KEY, relative_path TEXT, state TEXT,
+			_, seedErr := seed.ExecContext(ctx, fmt.Sprintf("PRAGMA page_size=%d", fixture.pageSize))
+			if seedErr == nil {
+				_, seedErr = seed.ExecContext(ctx, `CREATE TABLE managed_covers(id TEXT PRIMARY KEY, relative_path TEXT, state TEXT,
 volume_serial TEXT, file_id TEXT, byte_size INTEGER, sha256 BLOB, padding BLOB);
 WITH RECURSIVE fixture(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM fixture WHERE n<?)
 INSERT INTO managed_covers
 SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
-'0000000000000000','00000000000000000000000000000000',1,zeroblob(32),zeroblob(3300) FROM fixture`, count)
+'0000000000000000','00000000000000000000000000000000',1,zeroblob(32),zeroblob(?) FROM fixture`, count, fixture.padding)
+			}
+			if seedErr == nil && fixture.nearLimit {
+				seedErr = padRestoreWriteFixture(b, seed, int64(fixture.pageSize))
+			}
 			if err := errors.Join(seedErr, seed.Close()); err != nil {
 				b.Fatal(err)
 			}
@@ -56,6 +71,9 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 			if err != nil {
 				b.Fatal(err)
 			}
+			if fixture.nearLimit && (size > backup.MaxDatabaseBytes || size < backup.MaxDatabaseBytes-(1<<20)) {
+				b.Fatalf("fixture size %d is outside the near-limit range", size)
+			}
 			updates := make([]storage.RestoreCoverIdentityUpdate, count)
 			for i := range updates {
 				updates[i] = storage.RestoreCoverIdentityUpdate{
@@ -75,7 +93,7 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 					u.Expected.FileID, u.FileID = u.FileID, u.Expected.FileID
 				}
 			}
-			if db.writes < int64(count)*4096 {
+			if db.writes/int64(b.N) < int64(count)*int64(fixture.pageSize) {
 				b.Fatalf("fixture wrote only %d bytes for %d rows", db.writes, count)
 			}
 			after := restoreWriteProcessMemory(b)
@@ -87,6 +105,25 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 			b.ReportMetric(float64(after.peakWorkingSet)/mib, "process_peak_ws_MiB")
 		})
 	}
+}
+
+func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize int64) error {
+	b.Helper()
+	ctx := b.Context()
+	if _, err := seed.ExecContext(ctx, "CREATE TABLE filler(payload BLOB)"); err != nil {
+		return err
+	}
+	var pages int64
+	if err := seed.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
+		return err
+	}
+	// Leave room for the B-tree cell and the link in each overflow page.
+	remaining := backup.MaxDatabaseBytes/pageSize - pages - 4
+	if remaining <= 0 {
+		return fmt.Errorf("no room for filler after %d pages", pages)
+	}
+	_, err := seed.ExecContext(ctx, "INSERT INTO filler VALUES (zeroblob(?))", remaining*(pageSize-4))
+	return err
 }
 
 type restoreWriteMeasuredFile struct {
