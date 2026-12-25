@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/backup"
+	"github.com/asam-masa/manga-update-manager/internal/platform"
+	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
@@ -109,7 +111,11 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				if _, err := p.Cleanup(nil); err != nil {
+				if p.planMayBePublished {
+					// Dispose of the isolated fixture. Placed images already had
+					// their handles closed by the switch.
+					_, _ = p.preparation.Cleanup(nil)
+				} else if _, err := p.Cleanup(nil); err != nil {
 					t.Error(err)
 				}
 				f.assertProtected(t)
@@ -134,9 +140,49 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 					p.files[i].Reader = bytes.NewReader(append(bytes.Clone(data), 0))
 				}
 			}
-			r, err := checkPreparedRestoreWithImages(checkCtx, p)
+			covers, r, err := checkPreparedRestoreWithImages(checkCtx, p)
 			if !errors.Is(err, tc.want) || r.ReleaseErr != nil {
 				t.Fatal(r, err)
+			}
+			if tc.want != nil {
+				if covers != nil {
+					t.Fatalf("failed validation returned image information: %v", covers)
+				}
+				if tc.name == "broken PNG" {
+					lock, err := platform.AcquireStorageLock(f.root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer lock.Close()
+					result, err := p.validateAndPublishRestorePlan(checkCtx, f.root, 1<<20, func(context.Context, restore.Plan) error {
+						t.Fatal("switch called after image validation failed")
+						return nil
+					})
+					if !errors.Is(err, tc.want) || result.MayHavePublishedPlan() {
+						t.Fatalf("validation failure reached publication: %v, %v", result, err)
+					}
+				}
+				return
+			}
+			want := storage.ManagedCoverInfo{VolumeSerial: 0xaaaaaaaaaaaaaaaa, ByteSize: int64(len(data)), SHA256: sha256.Sum256(data)}
+			for i := range want.FileID {
+				want.FileID[i] = 0xbb
+			}
+			if len(covers) != 1 || covers[strings.Repeat("1", 32)] != want {
+				t.Fatalf("included image information: %v", covers)
+			}
+			lock, err := platform.AcquireStorageLock(f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := os.WriteFile(filepath.Join(f.root, "manga.sqlite"), []byte("old DB"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("stop before database placement")
+			result, err := p.validateAndPublishRestorePlan(checkCtx, f.root, 1<<20, func(context.Context, restore.Plan) error { return stop })
+			if !errors.Is(err, stop) || !result.MayHavePublishedPlan() {
+				t.Fatalf("verified image information did not reach switch: %v, %v", result, err)
 			}
 		})
 	}
