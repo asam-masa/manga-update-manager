@@ -21,12 +21,14 @@ func BenchmarkRestoreWriteManyPages(b *testing.B) {
 	for _, fixture := range []struct {
 		name                     string
 		count, pageSize, padding int
-		nearLimit                bool
+		targetBytes              int64
 	}{
-		{"rows-1000", 1000, 4096, 3300, false},
-		{"rows-10000", backup.MaxImages, 4096, 3300, false},
-		{"near-limit-4KiB", backup.MaxImages, 4096, 3300, true},
-		{"near-limit-16KiB", backup.MaxImages, 16384, 15000, true},
+		{"rows-1000", 1000, 4096, 3300, 0},
+		{"rows-10000", backup.MaxImages, 4096, 3300, 0},
+		{"near-limit-4KiB", backup.MaxImages, 4096, 3300, backup.MaxDatabaseBytes},
+		{"near-limit-16KiB", backup.MaxImages, 16384, 15000, backup.MaxDatabaseBytes},
+		{"candidate-64MiB-4KiB", backup.MaxImages, 4096, 3300, 64 << 20},
+		{"candidate-64MiB-16KiB", 4000, 16384, 15000, 64 << 20},
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
 			ctx := b.Context()
@@ -46,8 +48,8 @@ INSERT INTO managed_covers
 SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 '0000000000000000','00000000000000000000000000000000',1,zeroblob(32),zeroblob(?) FROM fixture`, count, fixture.padding)
 			}
-			if seedErr == nil && fixture.nearLimit {
-				seedErr = padRestoreWriteFixture(b, seed, int64(fixture.pageSize))
+			if seedErr == nil && fixture.targetBytes != 0 {
+				seedErr = padRestoreWriteFixture(b, seed, int64(fixture.pageSize), fixture.targetBytes)
 			}
 			if err := errors.Join(seedErr, seed.Close()); err != nil {
 				b.Fatal(err)
@@ -72,8 +74,12 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 			if err != nil {
 				b.Fatal(err)
 			}
-			if fixture.nearLimit && (size > backup.MaxDatabaseBytes || size < backup.MaxDatabaseBytes-(1<<20)) {
+			if fixture.targetBytes != 0 && (size > fixture.targetBytes || size < fixture.targetBytes-(1<<20)) {
 				b.Fatalf("fixture size %d is outside the near-limit range", size)
+			}
+			writeLimit := int64(backup.MaxDatabaseBytes)
+			if fixture.targetBytes != 0 {
+				writeLimit = fixture.targetBytes
 			}
 			updates := make([]storage.RestoreCoverIdentityUpdate, count)
 			for i := range updates {
@@ -87,7 +93,7 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 				limitRestoreWriteMeasurement(b, limit)
 			}
 			for b.Loop() {
-				session, err := updateRestoreWriteSQL(ctx, db, backup.MaxDatabaseBytes, updates)
+				session, err := updateRestoreWriteSQL(ctx, db, writeLimit, updates)
 				if err != nil {
 					b.Fatalf("update: %v (release: %v, written_bytes: %d, write VFS state: %d, read VFS state: %d)",
 						err, session.releaseError(), db.writes, session.shutdown.vfsState, session.readback.VFS)
@@ -140,7 +146,7 @@ func limitRestoreWriteMeasurement(b *testing.B, value string) {
 	}
 }
 
-func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize int64) error {
+func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize, targetBytes int64) error {
 	b.Helper()
 	ctx := b.Context()
 	if _, err := seed.ExecContext(ctx, "CREATE TABLE filler(payload BLOB)"); err != nil {
@@ -151,7 +157,7 @@ func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize int64) error {
 		return err
 	}
 	// Leave room for the B-tree cell and the link in each overflow page.
-	remaining := backup.MaxDatabaseBytes/pageSize - pages - 4
+	remaining := targetBytes/pageSize - pages - 4
 	if remaining <= 0 {
 		return fmt.Errorf("no room for filler after %d pages", pages)
 	}
