@@ -155,6 +155,26 @@ go test ./tools/spikes/restore-switch -run '^$' -bench '^BenchmarkRecoveryFixtur
 go test ./tools/spikes/restore-switch -run '^$' -bench '^BenchmarkRecoveryFixtureMemoryDBPeak$' -benchtime=1x -count=1
 ```
 
+#### 多数ページの更新と再照合のピークメモリー（#887）
+
+Windows 10.0.26300、amd64、Intel Core Ultra 7 265K、Go 1.26.5、modernc.org/sqlite v1.61.1で計測した。合成DBはページサイズ4 KiBとし、各画像行に3,300バイトのパディングを置いた。製品の書き込みVFSと画像管理情報の更新、同期、読取専用VFSでの再照合を通した。物理IDの更新は一つのトランザクションで行った。
+
+各件数を別プロセスで3回測定した。以下は観測した最小値と最大値である。
+
+| 更新行数 | 入力DB | DBへの書き込み | セットアップまでのピークコミット | 全工程のピークコミット | 全工程のピークワーキングセット | 更新・再照合の所要時間 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 3.97 MiB | 3.91 MiB | 55.56–58.27 MiB | 67.06–69.68 MiB | 29.40–31.54 MiB | 41.8–41.9 ms |
+| 10,000 | 39.60 MiB | 39.07 MiB | 59.57–60.14 MiB | 148.5–148.9 MiB | 110.1–110.5 MiB | 412.1–432.8 ms |
+
+再実行する場合は、次のコマンドを件数ごとに別々に実行する。
+
+```powershell
+go test ./internal/application -run '^$' -bench '^BenchmarkRestoreWriteManyPages$/^rows-1000$' -benchtime=1x -count=1
+go test ./internal/application -run '^$' -bench '^BenchmarkRestoreWriteManyPages$/^rows-10000$' -benchtime=1x -count=1
+```
+
+10,000件ではプロセスのピークコミットが約149 MiBに達した。プロセス起動からのピークであり、SQLiteのメモリージャーナル単体のサイズは測っていない。VFSの書き込み量は実際に書いたバイトの合計で、同じページへの再書き込みを含み得る。合成テーブル、4 KiBページ、約40 MiBまでのDBを対象にした。256 MiB付近のDBとの組み合わせ、異なるページ配置、低メモリー環境、App全体のピークは未確認である。製品の上限候補を比較する際は、DB上限付近・複数のページ配置で同じ測定を行い、停止条件も検証する。ADR-0022の検証状態はPendingを維持する。
+
 #### 書き込みVFSの故障から切替を止める条件（#862）
 
 隔離した合成データで事前記録の公開、旧一式の退避、新画像の配置を終え、試験用の書き込みVFSに `xWrite`、`xSync`、`xClose` の失敗を個別に注入した。書き込みと同期の失敗ではSQL更新がI/Oエラーを返した。`xClose` がエラーを返す試験では、使用した `modernc.org/sqlite` v1.61.1 でSQL更新と `DB.Close()` の両方が成功を返した。
