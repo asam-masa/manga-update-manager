@@ -37,6 +37,7 @@ func (p *RestorePreparation) PlaceRestoreImages(ctx context.Context, directory s
 	defer func() {
 		if verified && err == nil {
 			p.writeDB = held[plan.NewDatabase]
+			p.writeRestoreID = plan.RestoreID
 		}
 	}()
 	guard, err := HoldBackupDirectory(ctx, filepath.Join(directory, restore.ActiveDirectory))

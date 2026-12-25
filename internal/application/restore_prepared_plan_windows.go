@@ -19,6 +19,13 @@ type preparedRestorePlanFiles struct {
 	images      []restore.StagedImage
 }
 
+// switchPreparedRestore requires the storage lock and quiescent normal use.
+func (p *PreparedRestore) switchPreparedRestore(ctx context.Context, directory string, limit int64) (platform.RestoreRecordSequenceResult, error) {
+	return p.validateAndPublishRestorePlan(ctx, directory, limit, func(ctx context.Context, plan restore.Plan) error {
+		return p.preparation.PlaceRestoreDatabase(ctx, directory, plan)
+	})
+}
+
 // validateAndPublishRestorePlan requires the storage lock and quiescent
 // normal access throughout validation and the switch.
 func (p *PreparedRestore) validateAndPublishRestorePlan(ctx context.Context, directory string, limit int64,
@@ -154,7 +161,10 @@ func (p *PreparedRestore) updatePreparedDatabase(ctx context.Context, plan resto
 		return err
 	}
 	confirmed := false
-	defer func() { err = errors.Join(err, use.End(confirmed, err), ctx.Err()) }()
+	defer func() {
+		err = errors.Join(err, ctx.Err())
+		err = errors.Join(err, use.End(confirmed, err))
+	}()
 	confirmed, err = update(ctx, plan, use.IO())
 	return err
 }

@@ -179,10 +179,23 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(f.root, "manga.sqlite"), []byte("old DB"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			stop := errors.New("stop before database placement")
-			result, err := p.validateAndPublishRestorePlan(checkCtx, f.root, 1<<20, func(context.Context, restore.Plan) error { return stop })
-			if !errors.Is(err, stop) || !result.MayHavePublishedPlan() {
-				t.Fatalf("verified image information did not reach switch: %v, %v", result, err)
+			staged := p.files[0]
+			plan, err := p.buildPlan(checkCtx, f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := p.switchPreparedRestore(checkCtx, f.root, 1<<20)
+			if err != nil || !result.MayHavePublishedPlan() {
+				t.Fatalf("verified restore switch: %v, %v", result, err)
+			}
+			if got := completedSQLTestIdentity(t, filepath.Join(f.root, "manga.sqlite")); got != plan.NewDatabase.Identity {
+				t.Fatalf("placed database identity: %v", got)
+			}
+			if _, err := staged.Reader.ReadAt(make([]byte, 1), 0); err == nil {
+				t.Fatal("placed database handle still open")
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "restore-active", "complete.json")); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

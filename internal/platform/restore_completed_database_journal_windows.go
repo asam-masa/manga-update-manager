@@ -25,9 +25,13 @@ func checkCompletedRestoreDatabaseStandalone(ctx context.Context, parent windows
 		header[18] != 1 || header[19] != 1 {
 		return errors.Join(errRestoreDatabaseJournal, err, ctx.Err())
 	}
+	return checkRestoreDatabaseSidecars(ctx, parent)
+}
+
+func checkRestoreDatabaseSidecars(ctx context.Context, parent windows.Handle) error {
 	names := [...]string{"manga.sqlite-wal", "manga.sqlite-shm", "manga.sqlite-journal"}
 	var found string
-	err = walkRestoreRecordDirectory(ctx, parent, func(entry restoreRecordDirectoryEntry) {
+	err := walkRestoreRecordDirectory(ctx, parent, func(entry restoreRecordDirectoryEntry) {
 		for _, name := range names {
 			if strings.EqualFold(entry.Name, name) {
 				found = entry.Name
