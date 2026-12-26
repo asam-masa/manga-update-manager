@@ -226,6 +226,17 @@ go test ./internal/application -run '^$' -bench '^BenchmarkRestoreWriteManyPages
 
 ページサイズと更新件数が異なる条件を比較した。結果は合成DBと計測プロセスに限る。DBが上限と同値の場合、上限を超える拡張の拒否、より大きいページ、App全体のピークは未確認。64 MiBは計測候補として記録し、製品の数値上限は後続で決める。
 
+#### 64 MiBちょうどと拡張超過の境界（#897）
+
+16 KiBページで64 MiBちょうど（67,108,864 B）の合成DBを使用した。64 MiBをVFSの上限に設定し、256 MiBのプロセスコミット制限下で4,000件の更新、同期、再照合とSQL資源の解放が完了した。1回の測定でDBへの書き込みは65,552,384 B、ピークコミットは197.6 MiBだった。
+
+別の小さい合成DBでは、実サイズより1バイト小さい上限を指定すると登録前に停止した。実サイズと同じ上限で接続し、SQLiteからテーブル作成を試みると、上限を越える拡張が拒否された。VFSが上限エラーを保持し、DBの実サイズは変化しなかった。失敗後のDB内容は検証対象外。製品の公開前判定と数値上限の採用は後続とする。
+
+```powershell
+$env:RESTORE_TEST_PROCESS_COMMIT_MIB = '256'
+go test ./internal/application -run '^TestRestoreWriteSQLDatabaseSizeBoundary$' -bench '^BenchmarkRestoreWriteManyPages$/^exact-64MiB-16KiB$' -benchtime=1x -count=1
+```
+
 #### 書き込みVFSの故障から切替を止める条件（#862）
 
 隔離した合成データで事前記録の公開、旧一式の退避、新画像の配置を終え、試験用の書き込みVFSに `xWrite`、`xSync`、`xClose` の失敗を個別に注入した。書き込みと同期の失敗ではSQL更新がI/Oエラーを返した。`xClose` がエラーを返す試験では、使用した `modernc.org/sqlite` v1.61.1 でSQL更新と `DB.Close()` の両方が成功を返した。

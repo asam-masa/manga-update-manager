@@ -22,13 +22,15 @@ func BenchmarkRestoreWriteManyPages(b *testing.B) {
 		name                     string
 		count, pageSize, padding int
 		targetBytes              int64
+		exact                    bool
 	}{
-		{"rows-1000", 1000, 4096, 3300, 0},
-		{"rows-10000", backup.MaxImages, 4096, 3300, 0},
-		{"near-limit-4KiB", backup.MaxImages, 4096, 3300, backup.MaxDatabaseBytes},
-		{"near-limit-16KiB", backup.MaxImages, 16384, 15000, backup.MaxDatabaseBytes},
-		{"candidate-64MiB-4KiB", backup.MaxImages, 4096, 3300, 64 << 20},
-		{"candidate-64MiB-16KiB", 4000, 16384, 15000, 64 << 20},
+		{"rows-1000", 1000, 4096, 3300, 0, false},
+		{"rows-10000", backup.MaxImages, 4096, 3300, 0, false},
+		{"near-limit-4KiB", backup.MaxImages, 4096, 3300, backup.MaxDatabaseBytes, false},
+		{"near-limit-16KiB", backup.MaxImages, 16384, 15000, backup.MaxDatabaseBytes, false},
+		{"candidate-64MiB-4KiB", backup.MaxImages, 4096, 3300, 64 << 20, false},
+		{"candidate-64MiB-16KiB", 4000, 16384, 15000, 64 << 20, false},
+		{"exact-64MiB-16KiB", 4000, 16384, 15000, 64 << 20, true},
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
 			ctx := b.Context()
@@ -49,7 +51,7 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 '0000000000000000','00000000000000000000000000000000',1,zeroblob(32),zeroblob(?) FROM fixture`, count, fixture.padding)
 			}
 			if seedErr == nil && fixture.targetBytes != 0 {
-				seedErr = padRestoreWriteFixture(b, seed, int64(fixture.pageSize), fixture.targetBytes)
+				seedErr = padRestoreWriteFixture(b, seed, int64(fixture.pageSize), fixture.targetBytes, fixture.exact)
 			}
 			if err := errors.Join(seedErr, seed.Close()); err != nil {
 				b.Fatal(err)
@@ -76,6 +78,9 @@ SELECT printf('%032x',n),printf('covers/%032x.png',n),'ready',
 			}
 			if fixture.targetBytes != 0 && (size > fixture.targetBytes || size < fixture.targetBytes-(1<<20)) {
 				b.Fatalf("fixture size %d is outside the near-limit range", size)
+			}
+			if fixture.exact && size != fixture.targetBytes {
+				b.Fatalf("fixture size %d, expected exactly %d", size, fixture.targetBytes)
 			}
 			writeLimit := int64(backup.MaxDatabaseBytes)
 			if fixture.targetBytes != 0 {
@@ -146,7 +151,7 @@ func limitRestoreWriteMeasurement(b *testing.B, value string) {
 	}
 }
 
-func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize, targetBytes int64) error {
+func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize, targetBytes int64, exact bool) error {
 	b.Helper()
 	ctx := b.Context()
 	if _, err := seed.ExecContext(ctx, "CREATE TABLE filler(payload BLOB)"); err != nil {
@@ -156,11 +161,14 @@ func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize, targetBytes in
 	if err := seed.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
 		return err
 	}
-	// Leave room for the B-tree cell and the link in each overflow page.
-	remaining := targetBytes/pageSize - pages - 4
+	remaining := targetBytes/pageSize - pages
+	if !exact {
+		remaining -= 4
+	}
 	if remaining <= 0 {
 		return fmt.Errorf("no room for filler after %d pages", pages)
 	}
+	// The four-byte link occupies space in each overflow page.
 	_, err := seed.ExecContext(ctx, "INSERT INTO filler VALUES (zeroblob(?))", remaining*(pageSize-4))
 	return err
 }
