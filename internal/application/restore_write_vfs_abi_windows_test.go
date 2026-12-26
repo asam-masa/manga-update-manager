@@ -262,6 +262,51 @@ id TEXT PRIMARY KEY, relative_path TEXT, state TEXT, volume_serial TEXT, file_id
 	})
 }
 
+func TestRestoreWriteSQLDatabaseSizeBoundary(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "boundary.sqlite")
+	uri := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(path), RawQuery: "mode=rwc"}
+	seed, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seedErr := seed.ExecContext(ctx, "CREATE TABLE fixture(value INTEGER)")
+	if err := errors.Join(seedErr, seed.Close()); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	db := restoreWriteFixture{file}
+	size, err := db.Size()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := openRestoreWriteSQL(ctx, db, size-1)
+	if !errors.Is(err, errRestoreWriteVFSBounds) || rejected.shutdown.vfsState != restoreSQLNotAcquired {
+		t.Fatalf("oversized input: session=%+v err=%v", rejected.shutdown, err)
+	}
+	s, err := openRestoreWriteSQL(ctx, db, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	exec := s.conn.(driver.ExecerContext)
+	if _, err := exec.ExecContext(ctx, "CREATE TABLE growth(value INTEGER)", nil); err == nil ||
+		!errors.Is(s.vfs.Fault(), errRestoreWriteVFSBounds) {
+		t.Fatalf("growth beyond limit: SQL=%v VFS=%v", err, s.vfs.Fault())
+	}
+	if after, err := db.Size(); err != nil || after != size {
+		t.Fatalf("file size after rejected growth: %d, %v", after, err)
+	}
+}
+
 type restoreWriteSyncFault struct {
 	restoreWriteFixture
 	err error
