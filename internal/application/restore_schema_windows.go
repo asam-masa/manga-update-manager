@@ -17,10 +17,10 @@ var (
 )
 
 func checkPreparedRestoreDB(ctx context.Context, p *PreparedRestore) (restoreSQLResult, error) {
-	return checkPreparedRestore(ctx, p, nil)
+	return checkPreparedRestore(ctx, p, nil, 0)
 }
 
-func checkPreparedRestore(ctx context.Context, p *PreparedRestore, covers map[string]storage.ManagedCoverInfo) (restoreSQLResult, error) {
+func checkPreparedRestore(ctx context.Context, p *PreparedRestore, covers map[string]storage.ManagedCoverInfo, limit int64) (restoreSQLResult, error) {
 	versions, objects, err := storage.CurrentRestoreSchema(ctx)
 	if err != nil {
 		return restoreSQLResult{OperationErr: err, ContextErr: ctx.Err()}, err
@@ -53,6 +53,9 @@ FROM main.schema_migrations ORDER BY version COLLATE BINARY LIMIT ?`
 		s.checkIntegrity(ctx, r)
 		s.checkLibraryRows(ctx, r)
 		if covers != nil {
+			if len(p.manifest.Images) != 0 {
+				s.checkWritePageBudget(ctx, r, limit)
+			}
 			s.checkCoverReferences(ctx, r, p, covers)
 		}
 	}

@@ -20,9 +20,9 @@ var (
 )
 
 // checkPreparedRestoreWithImages checks the prepared snapshot before placement.
-func checkPreparedRestoreWithImages(ctx context.Context, p *PreparedRestore) (map[string]storage.ManagedCoverInfo, restoreSQLResult, error) {
+func checkPreparedRestoreWithImages(ctx context.Context, p *PreparedRestore, limit int64) (map[string]storage.ManagedCoverInfo, restoreSQLResult, error) {
 	covers := make(map[string]storage.ManagedCoverInfo, len(p.manifest.Images))
-	result, err := checkPreparedRestore(ctx, p, covers)
+	result, err := checkPreparedRestore(ctx, p, covers, limit)
 	if err != nil {
 		return nil, result, err
 	}
