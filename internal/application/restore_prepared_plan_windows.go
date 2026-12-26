@@ -30,7 +30,7 @@ func (p *PreparedRestore) switchPreparedRestore(ctx context.Context, directory s
 // normal access throughout validation and the switch.
 func (p *PreparedRestore) validateAndPublishRestorePlan(ctx context.Context, directory string, limit int64,
 	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
-	expected, _, err := checkPreparedRestoreWithImages(ctx, p)
+	expected, _, err := checkPreparedRestoreWithImages(ctx, p, limit)
 	if err != nil {
 		return platform.RestoreRecordSequenceResult{}, err
 	}

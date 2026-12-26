@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,28 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
+
+func TestRestoreWritePageBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		pageSize, count, size, cap int64
+		want                       error
+	}{
+		{"at limit", 4096, 2, 8192, 8192, nil},
+		{"below limit", 4096, 2, 8192, 8193, nil},
+		{"above limit", 4096, 2, 8192, 8191, errRestoreWriteVFSBounds},
+		{"size mismatch", 4096, 2, 8193, 8193, errRestoreWritePageGeometry},
+		{"overflow", 4096, math.MaxInt64, 8192, 8192, errRestoreWritePageGeometry},
+		{"invalid page size", 1000, 2, 2000, 2000, errRestoreWritePageGeometry},
+		{"empty", 4096, 0, 0, 8192, errRestoreWritePageGeometry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validateRestoreWritePageBudget(tc.pageSize, tc.count, tc.size, tc.cap); !errors.Is(got, tc.want) {
+				t.Fatalf("page budget: got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestPreparedRestoreWithImages(t *testing.T) {
 	ctx := context.Background()
@@ -140,7 +163,7 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 					p.files[i].Reader = bytes.NewReader(append(bytes.Clone(data), 0))
 				}
 			}
-			covers, r, err := checkPreparedRestoreWithImages(checkCtx, p)
+			covers, r, err := checkPreparedRestoreWithImages(checkCtx, p, backup.MaxDatabaseBytes)
 			if !errors.Is(err, tc.want) || r.ReleaseErr != nil {
 				t.Fatal(r, err)
 			}
@@ -179,12 +202,25 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(f.root, "manga.sqlite"), []byte("old DB"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			lowLimit := f.manifest.Database.Size - 1
+			rejectedCovers, rejectedSQL, err := checkPreparedRestoreWithImages(checkCtx, p, lowLimit)
+			if !errors.Is(err, errRestoreWriteVFSBounds) || !errors.Is(rejectedSQL.OperationErr, errRestoreWriteVFSBounds) ||
+				rejectedSQL.ReleaseErr != nil || rejectedCovers != nil {
+				t.Fatalf("read-only validation did not reject the budget: %v, %v", rejectedSQL, err)
+			}
+			rejected, err := p.switchPreparedRestore(checkCtx, f.root, lowLimit)
+			if !errors.Is(err, errRestoreWriteVFSBounds) || rejected.MayHavePublishedPlan() {
+				t.Fatalf("over-budget restore reached publication: %v, %v", rejected, err)
+			}
+			if live, err := os.ReadFile(filepath.Join(f.root, "manga.sqlite")); err != nil || string(live) != "old DB" {
+				t.Fatalf("over-budget restore changed the live database: %q, %v", live, err)
+			}
 			staged := p.files[0]
 			plan, err := p.buildPlan(checkCtx, f.root)
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := p.switchPreparedRestore(checkCtx, f.root, 1<<20)
+			result, err := p.switchPreparedRestore(checkCtx, f.root, f.manifest.Database.Size)
 			if err != nil || !result.MayHavePublishedPlan() {
 				t.Fatalf("verified restore switch: %v, %v", result, err)
 			}
