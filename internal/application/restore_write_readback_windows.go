@@ -11,14 +11,14 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
-// The caller invokes this only after the update and write-side release succeed.
+// The caller invokes this after write-side release or when no update is needed.
 func readBackUpdatedRestoreSQL(ctx context.Context, db restoreWriteDatabase, limit int64, updates []storage.RestoreCoverIdentityUpdate, ops restoreSQLOps) (r restoreSQLResult, retained *restoreSQLSession) {
 	defer func() { r.ContextErr = ctx.Err() }()
 	if ctx.Err() != nil {
 		return
 	}
 	if err := db.Sync(); err != nil {
-		r.OperationErr = fmt.Errorf("sync updated restore database: %w", err)
+		r.OperationErr = fmt.Errorf("sync prepared restore database: %w", err)
 		return
 	}
 	if ctx.Err() != nil {
@@ -26,7 +26,7 @@ func readBackUpdatedRestoreSQL(ctx context.Context, db restoreWriteDatabase, lim
 	}
 	size, err := db.Size()
 	if err != nil {
-		r.OperationErr = fmt.Errorf("size updated restore database: %w", err)
+		r.OperationErr = fmt.Errorf("size prepared restore database: %w", err)
 		return
 	}
 	if size <= 0 || size > limit {
@@ -43,6 +43,8 @@ func readBackUpdatedRestoreSQL(ctx context.Context, db restoreWriteDatabase, lim
 	session.run(ctx, ops, &r)
 	session.release(&r)
 	if r.ReleaseErr != nil {
+		r.ContextErr = ctx.Err()
+		session.observation = r
 		return r, session
 	}
 	return r, nil
