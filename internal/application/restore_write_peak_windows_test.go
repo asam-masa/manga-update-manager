@@ -151,7 +151,7 @@ func limitRestoreWriteMeasurement(b *testing.B, value string) {
 	}
 }
 
-func padRestoreWriteFixture(b *testing.B, seed *sql.DB, pageSize, targetBytes int64, exact bool) error {
+func padRestoreWriteFixture(b testing.TB, seed *sql.DB, pageSize, targetBytes int64, exact bool) error {
 	b.Helper()
 	ctx := b.Context()
 	if _, err := seed.ExecContext(ctx, "CREATE TABLE filler(payload BLOB)"); err != nil {

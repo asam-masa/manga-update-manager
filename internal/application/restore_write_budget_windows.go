@@ -8,6 +8,9 @@ import (
 	"math"
 )
 
+// This limits the prepared DB and its growth during cover identity updates.
+const restoreDatabaseWriteLimit int64 = 64 << 20
+
 var errRestoreWritePageGeometry = errors.New("prepared database page geometry does not match the held file")
 
 func (s *restoreSQLSession) checkWritePageBudget(ctx context.Context, r *restoreSQLResult, limit int64) {
