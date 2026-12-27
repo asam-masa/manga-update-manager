@@ -28,9 +28,9 @@ func TestRestoreWritePageBudget(t *testing.T) {
 		pageSize, count, size, cap int64
 		want                       error
 	}{
-		{"at limit", 4096, 2, 8192, 8192, nil},
-		{"below limit", 4096, 2, 8192, 8193, nil},
-		{"above limit", 4096, 2, 8192, 8191, errRestoreWriteVFSBounds},
+		{"at limit", 4096, 16384, 67108864, restoreDatabaseWriteLimit, nil},
+		{"below limit", 4096, 16383, 67104768, restoreDatabaseWriteLimit, nil},
+		{"above limit", 4096, 16385, 67112960, restoreDatabaseWriteLimit, errRestoreWriteVFSBounds},
 		{"size mismatch", 4096, 2, 8193, 8193, errRestoreWritePageGeometry},
 		{"overflow", 4096, math.MaxInt64, 8192, 8192, errRestoreWritePageGeometry},
 		{"invalid page size", 1000, 2, 2000, 2000, errRestoreWritePageGeometry},
@@ -80,7 +80,9 @@ func TestSwitchPreparedRestoreWithoutIncludedImages(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = p.preparation.Cleanup(nil) })
 	// A one-byte write budget cannot admit this database through the write VFS.
-	result, err := p.switchPreparedRestore(ctx, f.root, 1)
+	result, err := p.validateAndPublishRestorePlan(ctx, f.root, 1, func(ctx context.Context, plan restore.Plan) error {
+		return p.preparation.PlaceRestoreDatabase(ctx, f.root, plan)
+	})
 	if err != nil || !result.MayHavePublishedPlan() {
 		t.Fatalf("restore without included images: %v, %v", result, err)
 	}
@@ -103,6 +105,7 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 		want error
 	}{
 		{"shared and omitted", nil},
+		{"above product limit", nil},
 		{"unlisted reference", errRestoreCoverReference},
 		{"unreferenced manifest entry", errRestoreCoverReference},
 		{"missing managed record", errRestoreCoverReference},
@@ -165,6 +168,22 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 						fmt.Sprintf("https://example.test/%d", i), "covers/"+id+".png")
 					if err != nil {
 						t.Fatal(err)
+					}
+				}
+				if tc.name == "above product limit" {
+					var pageSize int64
+					if err := db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+						t.Fatal(err)
+					}
+					if err := padRestoreWriteFixture(t, db, pageSize, restoreDatabaseWriteLimit+pageSize, true); err != nil {
+						t.Fatal(err)
+					}
+					// Free the filler pages without shrinking or changing the expected schema.
+					if _, err := db.ExecContext(ctx, "DROP TABLE filler"); err != nil {
+						t.Fatal(err)
+					}
+					if stat, err := os.Stat(path); err != nil || stat.Size() != restoreDatabaseWriteLimit+pageSize {
+						t.Fatalf("over-limit fixture size: %v, %v", stat, err)
 					}
 				}
 			}()
@@ -250,13 +269,26 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(f.root, "manga.sqlite"), []byte("old DB"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "above product limit" {
+				result, err := p.switchPreparedRestore(checkCtx, f.root)
+				if !errors.Is(err, errRestoreWriteVFSBounds) || result.MayHavePublishedPlan() {
+					t.Fatalf("product limit allowed publication: %v, %v", result, err)
+				}
+				if live, err := os.ReadFile(filepath.Join(f.root, "manga.sqlite")); err != nil || string(live) != "old DB" {
+					t.Fatalf("product limit changed live database: %v", err)
+				}
+				return
+			}
 			lowLimit := f.manifest.Database.Size - 1
 			rejectedCovers, rejectedSQL, err := checkPreparedRestoreWithImages(checkCtx, p, lowLimit)
 			if !errors.Is(err, errRestoreWriteVFSBounds) || !errors.Is(rejectedSQL.OperationErr, errRestoreWriteVFSBounds) ||
 				rejectedSQL.ReleaseErr != nil || rejectedCovers != nil {
 				t.Fatalf("read-only validation did not reject the budget: %v, %v", rejectedSQL, err)
 			}
-			rejected, err := p.switchPreparedRestore(checkCtx, f.root, lowLimit)
+			rejected, err := p.validateAndPublishRestorePlan(checkCtx, f.root, lowLimit, func(context.Context, restore.Plan) error {
+				t.Fatal("over-budget restore reached database placement")
+				return nil
+			})
 			if !errors.Is(err, errRestoreWriteVFSBounds) || rejected.MayHavePublishedPlan() {
 				t.Fatalf("over-budget restore reached publication: %v, %v", rejected, err)
 			}
@@ -268,7 +300,7 @@ func TestPreparedRestoreWithImages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := p.switchPreparedRestore(checkCtx, f.root, f.manifest.Database.Size)
+			result, err := p.switchPreparedRestore(checkCtx, f.root)
 			if err != nil || !result.MayHavePublishedPlan() {
 				t.Fatalf("verified restore switch: %v, %v", result, err)
 			}

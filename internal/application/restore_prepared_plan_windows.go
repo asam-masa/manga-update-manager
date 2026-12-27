@@ -21,8 +21,8 @@ type preparedRestorePlanFiles struct {
 }
 
 // switchPreparedRestore requires the storage lock and quiescent normal use.
-func (p *PreparedRestore) switchPreparedRestore(ctx context.Context, directory string, limit int64) (platform.RestoreRecordSequenceResult, error) {
-	return p.validateAndPublishRestorePlan(ctx, directory, limit, func(ctx context.Context, plan restore.Plan) error {
+func (p *PreparedRestore) switchPreparedRestore(ctx context.Context, directory string) (platform.RestoreRecordSequenceResult, error) {
+	return p.validateAndPublishRestorePlan(ctx, directory, restoreDatabaseWriteLimit, func(ctx context.Context, plan restore.Plan) error {
 		return p.preparation.PlaceRestoreDatabase(ctx, directory, plan)
 	})
 }
