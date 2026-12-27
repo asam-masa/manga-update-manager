@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/asam-masa/manga-update-manager/internal/backup"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/restore"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
@@ -42,7 +43,7 @@ func (p *PreparedRestore) validateAndPublishRestorePlan(ctx context.Context, dir
 func (p *PreparedRestore) publishPlanWithDatabaseUpdate(ctx context.Context, directory string,
 	expected map[string]storage.ManagedCoverInfo, limit int64,
 	switchAndVerify func(context.Context, restore.Plan) error) (platform.RestoreRecordSequenceResult, error) {
-	if p.manifest.Database.Size <= 0 || p.manifest.Database.Size > limit {
+	if p.manifest.Database.Size <= 0 || (len(p.manifest.Images) != 0 && p.manifest.Database.Size > limit) {
 		return platform.RestoreRecordSequenceResult{}, errRestoreWriteVFSBounds
 	}
 	if len(expected) != len(p.manifest.Images) {
@@ -58,6 +59,14 @@ func (p *PreparedRestore) publishPlanWithDatabaseUpdate(ctx context.Context, dir
 	}
 	return p.publishPlanRetireAndSwitch(ctx, directory,
 		func(ctx context.Context, plan restore.Plan, borrow platform.RestoreDatabaseWriteIO) (bool, error) {
+			if len(plan.NewImages) == 0 {
+				result, retained := readBackUpdatedRestoreSQL(ctx, borrow, backup.MaxDatabaseBytes, nil, preparedRestoreSQLOps())
+				if retained != nil {
+					// The switch callback already runs under p.mu.
+					p.retainedSQL = retained
+				}
+				return result.ReleaseErr == nil, result.err()
+			}
 			updates := make([]storage.RestoreCoverIdentityUpdate, 0, len(plan.NewImages))
 			for _, image := range plan.NewImages {
 				info, ok := validated[image.ImageID]

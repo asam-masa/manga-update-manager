@@ -44,6 +44,54 @@ func TestRestoreWritePageBudget(t *testing.T) {
 	}
 }
 
+func TestSwitchPreparedRestoreWithoutIncludedImages(t *testing.T) {
+	ctx := t.Context()
+	versions, _, err := storage.CurrentRestoreSchema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "empty-library.sqlite")
+	store, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newRestoreFixtureWithImages(t, body, versions, nil, func(m *backup.Manifest) {
+		m.Images, m.OmittedImages = []backup.Image{}, []backup.OmittedImage{}
+	})
+	lock, err := platform.AcquireStorageLock(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	live := filepath.Join(f.root, "manga.sqlite")
+	if err := os.WriteFile(live, []byte("old DB"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PrepareRestore(ctx, f.source, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = p.preparation.Cleanup(nil) })
+	// A one-byte write budget cannot admit this database through the write VFS.
+	result, err := p.switchPreparedRestore(ctx, f.root, 1)
+	if err != nil || !result.MayHavePublishedPlan() {
+		t.Fatalf("restore without included images: %v, %v", result, err)
+	}
+	if got, err := os.ReadFile(live); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("placed database differs from prepared bytes: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "restore-active", "complete.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPreparedRestoreWithImages(t *testing.T) {
 	ctx := context.Background()
 	versions, _, err := storage.CurrentRestoreSchema(ctx)
