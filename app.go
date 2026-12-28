@@ -62,6 +62,8 @@ type App struct {
 	restoreStoreCloseUnconfirmed bool
 	retainedRestore              *application.RestoreArchiveResult
 	retainedRestoreLock          io.Closer
+	restoreSelection             *restoreArchiveChoice
+	restoreSelectionErr          error
 }
 
 // NewApp creates the Wails application boundary.
