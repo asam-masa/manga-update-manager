@@ -27,7 +27,7 @@ func runApplication(app *App, acquire func(string) (io.Closer, error), recoverRe
 		app.shutdown(context.Background())
 		if heldLock == nil {
 			app.mu.Lock()
-			if app.retainedRestore != nil || app.restoreStoreCloseUnconfirmed {
+			if app.retainedRestore != nil || app.restoreStoreCloseUnconfirmed || app.restoreSelectionErr != nil {
 				app.retainedRestoreLock = lock
 				heldLock = lock
 			}

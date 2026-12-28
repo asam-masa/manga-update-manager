@@ -28,7 +28,7 @@ func RestoreFromArchive(ctx context.Context, source, directory string, closeLive
 	}
 	prepared, err := PrepareRestore(ctx, source, directory)
 	if err != nil {
-		if restoreArchiveReleaseUnconfirmed(err) {
+		if RestoreArchiveReleaseUnconfirmed(err) {
 			return RestoreArchiveResult{failure: err}, err
 		}
 		return RestoreArchiveResult{}, err
@@ -52,13 +52,15 @@ func RestoreFromArchive(ctx context.Context, source, directory string, closeLive
 		cause := errors.Join(err, cleanupErr)
 		return RestoreArchiveResult{retained: prepared, failure: cause, cleanup: &cleanup}, cause
 	}
-	if restoreArchiveReleaseUnconfirmed(err) {
+	if RestoreArchiveReleaseUnconfirmed(err) {
 		return RestoreArchiveResult{failure: err, cleanup: &cleanup}, err
 	}
 	return RestoreArchiveResult{}, err
 }
 
-func restoreArchiveReleaseUnconfirmed(err error) bool {
+// RestoreArchiveReleaseUnconfirmed reports restore input or work that must
+// remain protected after an acquisition or release failure.
+func RestoreArchiveReleaseUnconfirmed(err error) bool {
 	if errors.Is(err, platform.ErrRestoreSourceRelease) || errors.Is(err, platform.ErrRestorePreparationCleanup) ||
 		errors.Is(err, platform.ErrRestorePreparationFileRelease) || errors.Is(err, platform.ErrBackupWorkDirectoryRelease) ||
 		errors.Is(err, platform.ErrBackupDirectoryRelease) || platform.RestoreRecordReleaseUnconfirmed(err) {

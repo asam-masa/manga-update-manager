@@ -149,15 +149,15 @@ func TestRestoreArchiveRunsSwitchAfterValidation(t *testing.T) {
 func TestRestoreArchiveReleaseObservations(t *testing.T) {
 	fault := errors.New("synthetic acquisition failure")
 	work := &platform.BackupWorkDirectoryError{Err: fault}
-	if !restoreArchiveReleaseUnconfirmed(work) {
+	if !RestoreArchiveReleaseUnconfirmed(work) {
 		t.Fatal("missing work-directory release was accepted")
 	}
 	work.Release.CloseAttempted = true
 	work.Release.Parents.CloseAttempted = true
-	if restoreArchiveReleaseUnconfirmed(work) {
+	if RestoreArchiveReleaseUnconfirmed(work) {
 		t.Fatal("confirmed work-directory release was rejected")
 	}
-	if !restoreArchiveReleaseUnconfirmed(errors.Join(context.Canceled, platform.ErrBackupDirectoryRelease)) {
+	if !RestoreArchiveReleaseUnconfirmed(errors.Join(context.Canceled, platform.ErrBackupDirectoryRelease)) {
 		t.Fatal("cancellation hid the parent release failure")
 	}
 }
