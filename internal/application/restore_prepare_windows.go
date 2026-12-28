@@ -175,18 +175,8 @@ func prepareRestore(ctx context.Context, sourcePath, directory string, ops resto
 	if source == nil {
 		return nil, platform.ErrRestoreSource
 	}
-	size, err := source.Size(ctx)
+	m, size, err := inspectHeldRestoreArchive(ctx, source, ops)
 	if err != nil {
-		return nil, err
-	}
-	if err := ops.verify(ctx, source); err != nil {
-		return nil, err
-	}
-	m, err := ops.validate(source.Reader(ctx), size)
-	if err != nil {
-		return nil, err
-	}
-	if err := ops.verify(ctx, source); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

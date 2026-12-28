@@ -31,6 +31,50 @@ type restoreFixture struct {
 	bodies       map[string][]byte
 }
 
+func TestInspectRestoreArchiveRequiresSourceRelease(t *testing.T) {
+	fixture := newRestoreFixture(t)
+	ctx := t.Context()
+	result, err := InspectRestoreArchive(ctx, fixture.source)
+	if err != nil || result.Identity == (platform.BackupTempIdentity{}) || !reflect.DeepEqual(result.Manifest, fixture.manifest) {
+		t.Fatalf("selection: %+v, err=%v", result, err)
+	}
+	ops := restorePreparationOperations()
+	closeSource := ops.close
+	fault := errors.New("synthetic source release failure")
+	ops.close = func(source *platform.RestoreSource) (platform.RestoreSourceReleaseResult, error) {
+		release, err := closeSource(source)
+		release.FileClosed = false
+		return release, errors.Join(err, fault)
+	}
+	result, err = inspectRestoreArchive(ctx, fixture.source, ops)
+	var detail *RestorePrepareError
+	if !errors.Is(err, fault) || !errors.Is(err, platform.ErrRestoreSourceRelease) ||
+		!errors.As(err, &detail) || detail.retainedSource == nil || result.Manifest.FormatVersion != 0 {
+		t.Fatalf("unconfirmed release returned a selection: %+v, err=%v", result, err)
+	}
+	validationFault := errors.New("synthetic archive validation failure")
+	ops.validate = func(io.ReaderAt, int64) (backup.Manifest, error) {
+		return backup.Manifest{}, validationFault
+	}
+	result, err = inspectRestoreArchive(ctx, fixture.source, ops)
+	detail = nil
+	if !errors.Is(err, validationFault) || !errors.Is(err, fault) ||
+		!errors.As(err, &detail) || detail.retainedSource == nil || !reflect.DeepEqual(result, RestoreArchiveSelection{}) {
+		t.Fatalf("combined failures: result=%+v, err=%v", result, err)
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ops = restorePreparationOperations()
+	ops.close = func(source *platform.RestoreSource) (platform.RestoreSourceReleaseResult, error) {
+		cancel()
+		return closeSource(source)
+	}
+	result, err = inspectRestoreArchive(cancelCtx, fixture.source, ops)
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(result, RestoreArchiveSelection{}) {
+		t.Fatalf("cancellation during close: result=%+v, err=%v", result, err)
+	}
+}
+
 func TestPublishPlanWithDatabaseUpdate(t *testing.T) {
 	ctx := t.Context()
 	id := strings.Repeat("1", 32)
