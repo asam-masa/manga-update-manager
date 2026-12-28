@@ -26,6 +26,14 @@ func runApplication(app *App, acquire func(string) (io.Closer, error), recoverRe
 		// and keep the storage lock until the connection has been closed.
 		app.shutdown(context.Background())
 		if heldLock == nil {
+			app.mu.Lock()
+			if app.retainedRestore != nil || app.restoreStoreCloseUnconfirmed {
+				app.retainedRestoreLock = lock
+				heldLock = lock
+			}
+			app.mu.Unlock()
+		}
+		if heldLock == nil {
 			if err := lock.Close(); err != nil {
 				log.Print("保存先の排他を解放できませんでした。アプリ終了時に解放されます。")
 			}

@@ -22,6 +22,9 @@ type RestorePrepareError struct {
 	SourceRelease platform.RestoreSourceReleaseResult
 	Cleanup       *platform.RestorePreparationCleanupResult
 	CleanupErr    error
+
+	retainedSource      *platform.RestoreSource
+	retainedPreparation *platform.RestorePreparation
 }
 
 func (e *RestorePrepareError) Unwrap() error {
@@ -132,6 +135,7 @@ func prepareRestore(ctx context.Context, sourcePath, directory string, ops resto
 			detail.SourceRelease, detail.SourceErr = ops.close(source)
 			if !detail.SourceRelease.Confirmed() {
 				detail.SourceErr = errors.Join(platform.ErrRestoreSourceRelease, detail.SourceErr)
+				detail.retainedSource = source
 			}
 		} else {
 			var acquired *platform.RestoreSourceError
@@ -149,10 +153,12 @@ func prepareRestore(ctx context.Context, sourcePath, directory string, ops resto
 			detail.Cleanup, detail.CleanupErr = &cleanup, cleanupErr
 			if !cleanup.ParentRelease.Confirmed() {
 				detail.CleanupErr = errors.Join(platform.ErrRestorePreparationCleanup, detail.CleanupErr)
+				detail.retainedPreparation = preparation
 			}
 			for _, c := range cleanup.Children {
 				if !c.Release.Confirmed() {
 					detail.CleanupErr = errors.Join(platform.ErrRestorePreparationCleanup, detail.CleanupErr)
+					detail.retainedPreparation = preparation
 				}
 			}
 		}

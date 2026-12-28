@@ -3,11 +3,60 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
+
+func TestAppRestoreUnconfirmedCloseKeepsStorageLock(t *testing.T) {
+	dir := backupAppRoot(t)
+	a := NewApp()
+	a.dataDirectory = func() (string, error) { return dir, nil }
+	closedLock := false
+	fault := errors.New("synthetic unconfirmed store close")
+	err := runApplication(a, func(string) (io.Closer, error) {
+		return closeFunc(func() error { closedLock = true; return nil }), nil
+	}, noStartupRecovery, func(a *App) error {
+		a.startup(t.Context())
+		err := a.withRestoreSwitchUsing(t.Context(), func(context.Context, string) error {
+			t.Error("cutover called after close failure")
+			return nil
+		}, func(store *storage.Store) error {
+			return errors.Join(store.Close(), fault)
+		})
+		if _, gateErr := a.operationGate.BeginNormal(); !errors.Is(gateErr, application.ErrOperationsStopped) {
+			t.Errorf("normal operations admitted: %v", gateErr)
+		}
+		return err
+	})
+	if !errors.Is(err, fault) || closedLock || a.retainedRestoreLock == nil {
+		t.Fatalf("unconfirmed close: err=%v, lock closed=%v", err, closedLock)
+	}
+}
+
+func TestAppRestoreInvalidArchiveKeepsLiveStore(t *testing.T) {
+	dir := backupAppRoot(t)
+	a := testApp(t, dir)
+	path := filepath.Join(dir, "invalid.zip")
+	if err := os.WriteFile(path, []byte("invalid ZIP"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.restoreFromArchive(t.Context(), path); !errors.Is(err, application.ErrRestorePrepare) {
+		t.Fatalf("invalid archive: %v", err)
+	}
+	if a.restoreStoreCloseAttempted || a.retainedRestore != nil || a.store.CheckAdmission() != nil {
+		t.Fatal("invalid archive stopped or released the live store")
+	}
+	end, err := a.operationGate.BeginNormal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+}
 
 func TestAppRestoreSwitchDrainsAndStopsAdmission(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {

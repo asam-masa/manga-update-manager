@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"path/filepath"
 	"sync"
@@ -57,7 +58,10 @@ type App struct {
 	coverCleanupTicket     *application.CoverOperation
 	coverCleanupWarnings   []CoverWarningDTO
 
-	restoreStoreCloseAttempted bool
+	restoreStoreCloseAttempted   bool
+	restoreStoreCloseUnconfirmed bool
+	retainedRestore              *application.RestoreArchiveResult
+	retainedRestoreLock          io.Closer
 }
 
 // NewApp creates the Wails application boundary.
