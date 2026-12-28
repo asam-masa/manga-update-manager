@@ -14,6 +14,12 @@ import (
 
 var errRestoreRecordRelease = errors.New("release restore record acquisition")
 
+// RestoreRecordReleaseUnconfirmed reports a failed record handle release,
+// including failures before any record may have been published.
+func RestoreRecordReleaseUnconfirmed(err error) bool {
+	return errors.Is(err, errRestoreRecordRelease)
+}
+
 // ProcessRestoreRecords requires the caller's storage lock. It retains the
 // verified directory through record processing, the completed DB check and
 // archival. It returns success only after all of its handles are released.

@@ -94,6 +94,74 @@ func TestSwitchPreparedRestoreWithoutIncludedImages(t *testing.T) {
 	}
 }
 
+func TestRestoreArchiveRunsSwitchAfterValidation(t *testing.T) {
+	ctx := t.Context()
+	versions, _, err := storage.CurrentRestoreSchema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "input.sqlite")
+	store, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newRestoreFixtureWithImages(t, body, versions, nil, func(m *backup.Manifest) {
+		m.Images, m.OmittedImages = []backup.Image{}, []backup.OmittedImage{}
+	})
+	lock, err := platform.AcquireStorageLock(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	live := filepath.Join(f.root, "manga.sqlite")
+	if err := os.WriteFile(live, []byte("old DB"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	result, err := RestoreFromArchive(ctx, f.source, f.root, func() error {
+		closed = true
+		if _, err := os.Stat(filepath.Join(f.root, "restore-active")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("plan published before live close: %v", err)
+		}
+		return nil
+	})
+	if result.retained != nil {
+		t.Cleanup(func() { _, _ = result.retained.preparation.Cleanup(nil) })
+	}
+	if err != nil || !result.RequiresRestart() || !closed {
+		t.Fatalf("restore archive: closed=%v, err=%v", closed, err)
+	}
+	if got, err := os.ReadFile(live); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("placed database: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "restore-active", "complete.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreArchiveReleaseObservations(t *testing.T) {
+	fault := errors.New("synthetic acquisition failure")
+	work := &platform.BackupWorkDirectoryError{Err: fault}
+	if !restoreArchiveReleaseUnconfirmed(work) {
+		t.Fatal("missing work-directory release was accepted")
+	}
+	work.Release.CloseAttempted = true
+	work.Release.Parents.CloseAttempted = true
+	if restoreArchiveReleaseUnconfirmed(work) {
+		t.Fatal("confirmed work-directory release was rejected")
+	}
+	if !restoreArchiveReleaseUnconfirmed(errors.Join(context.Canceled, platform.ErrBackupDirectoryRelease)) {
+		t.Fatal("cancellation hid the parent release failure")
+	}
+}
+
 func TestPreparedRestoreWithImages(t *testing.T) {
 	ctx := context.Background()
 	versions, _, err := storage.CurrentRestoreSchema(ctx)
