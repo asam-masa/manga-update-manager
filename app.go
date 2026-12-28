@@ -56,6 +56,8 @@ type App struct {
 	coverCleanupPhase      atomic.Uint32 // 0: pending, 1: claimed, 2: cancelled before start
 	coverCleanupTicket     *application.CoverOperation
 	coverCleanupWarnings   []CoverWarningDTO
+
+	restoreStoreCloseAttempted bool
 }
 
 // NewApp creates the Wails application boundary.
@@ -128,7 +130,7 @@ func (a *App) shutdown(_ context.Context) {
 	a.opener = nil
 	a.covers = nil
 	a.coverReader = nil
-	if a.store != nil {
+	if a.store != nil && !a.restoreStoreCloseAttempted {
 		if err := a.store.Close(); err != nil {
 			log.Print("作品データベースを閉じられませんでした")
 		}
