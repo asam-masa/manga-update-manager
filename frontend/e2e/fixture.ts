@@ -69,6 +69,10 @@ export const test = base.extend<{scenario: 'smoke' | 'visual' | 'operations'}>({
             };
             const saveBackup = () => sessionStorage.setItem('synthetic-backup', JSON.stringify(backup));
             (window as unknown as {__backupTest: typeof backup}).__backupTest = backup;
+            const restore: {selection: string; status: string; hold: boolean; id: string} = {
+                selection: 'ok', status: 'completed', hold: false, id: '',
+            };
+            (window as unknown as {__restoreTest: typeof restore}).__restoreTest = restore;
             const currentTag = (expected: {id: string; name: string}) => {
                 const tag = data.tags.find((tag) => tag.id === expected.id);
                 if (!tag || tag.name !== expected.name) throw new Error('Synthetic tag confirmation mismatch');
@@ -113,6 +117,28 @@ export const test = base.extend<{scenario: 'smoke' | 'visual' | 'operations'}>({
                         confirmedPath: backup.unknown ? '' : path,
                         candidates: backup.unknown ? [{kind: 'temporary_zip', path: path + '.partial'}, {kind: 'publication_target', path},
                             {kind: 'database_copy', path: 'H:\\合成作業\\copy.sqlite'}, {kind: 'work_directory', path: 'H:\\合成作業'}] : []};
+                },
+                SelectRestoreArchive: async () => {
+                    restore.id = '';
+                    if (restore.selection === 'cancel') return {cancelled: true};
+                    if (restore.selection !== 'ok') {
+                        throw Error('manga-update-manager:api-error:v1:' + JSON.stringify({code: restore.selection, message: '合成エラー'}));
+                    }
+                    restore.id = 'synthetic-selection';
+                    return {id: restore.id, fileName: 'backup.zip', createdAt: '2026-11-02T00:00:00Z', included: 12, omitted: 2};
+                },
+                CancelRestoreSelection: async (id: unknown) => {
+                    if (id !== restore.id) return false;
+                    restore.id = '';
+                    return true;
+                },
+                StartRestore: async (id: unknown) => {
+                    if (id !== restore.id) throw Error('Synthetic restore selection mismatch');
+                    if (restore.status === 'rejected') return {status: restore.status};
+                    restore.id = '';
+                    while (restore.hold) await new Promise(resolve => setTimeout(resolve, 20));
+                    if (restore.status === 'lost') throw Error('Synthetic response lost');
+                    return {status: restore.status};
                 },
                 SelectAndStartBackup: async () => {
                     if (backup.selectionCancelled) return {cancelled: true, executionId: ''};
@@ -175,6 +201,7 @@ export const test = base.extend<{scenario: 'smoke' | 'visual' | 'operations'}>({
                 },
             })}};
             target.runtime = {
+                Quit: () => calls.push('Quit'),
                 EventsOnMultiple: (name: string, _callback: unknown, count: number) => {
                     if (name !== 'cover-selection-finished' || count !== -1) throw new Error('Unsupported synthetic event');
                     calls.push(`subscribe:${name}`);
