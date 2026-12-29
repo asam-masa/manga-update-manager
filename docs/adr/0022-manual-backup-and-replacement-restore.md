@@ -212,6 +212,8 @@ NTFS以外やリンク経由の便利な保存先を初回から扱えなくな�
 
 ## Validation
 
+2026-12-29、#927で[親Issueの受け入れ条件と検証記録](../verification/backup-restore-acceptance.md)を照合した。製品画面の正常系、別プロセスの復旧試験、残る項目を記録した。Validation StatusはPendingを維持する。
+
 2026-12-29、#925で[既存作品と管理画像の退避と切替](../verification/restore-product-wails.md#既存データの退避と切替925)を確認した。実Wailsで復元・再起動し、通常位置の新作品3件と退避先の旧作品1件を読み取った。両DBの整合性検査が通過し、双方の管理画像のSHA-256が期待値と一致した。実障害や電源断などの検証は残るため、Validation StatusはPendingを維持する。
 
 2026-12-29、#923で[製品の復元ダイアログを実Wailsで結合確認](../verification/restore-product-wails.md)した。隔離した空の合成DBを対象に、ZIP選択と確認、復元完了、終了と再起動、作品3件と管理画像1枚を確認した。
