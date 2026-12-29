@@ -75,6 +75,23 @@ func TestInspectRestoreArchiveRequiresSourceRelease(t *testing.T) {
 	}
 }
 
+func TestRestoreSelectedArchiveRejectsManifestMismatch(t *testing.T) {
+	fixture := newRestoreFixture(t)
+	ctx := t.Context()
+	selection, err := InspectRestoreArchive(ctx, fixture.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection.Manifest.AppVersion = "different"
+	result, err := RestoreSelectedArchive(ctx, fixture.source, fixture.root, selection, func() error {
+		t.Fatal("live store close called after manifest mismatch")
+		return nil
+	})
+	if !errors.Is(err, ErrRestoreSelectionChanged) || result.RequiresRestart() {
+		t.Fatalf("manifest mismatch: result=%+v, err=%v", result, err)
+	}
+}
+
 func TestPublishPlanWithDatabaseUpdate(t *testing.T) {
 	ctx := t.Context()
 	id := strings.Repeat("1", 32)

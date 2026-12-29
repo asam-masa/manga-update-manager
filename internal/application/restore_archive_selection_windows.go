@@ -3,10 +3,36 @@ package application
 import (
 	"context"
 	"errors"
+	"io"
+	"reflect"
 
 	"github.com/asam-masa/manga-update-manager/internal/backup"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 )
+
+var ErrRestoreSelectionChanged = errors.New("restore archive differs from the selection")
+
+// RestoreSelectedArchive checks the selection inside the preparation hold.
+// The archive is never reopened between comparison and extraction.
+func RestoreSelectedArchive(ctx context.Context, path, directory string, expected RestoreArchiveSelection, closeLive func() error) (RestoreArchiveResult, error) {
+	ops := restorePreparationOperations()
+	verify := ops.verify
+	ops.verify = func(ctx context.Context, source *platform.RestoreSource) error {
+		if source.Identity() != expected.Identity {
+			return ErrRestoreSelectionChanged
+		}
+		return verify(ctx, source)
+	}
+	validate := ops.validate
+	ops.validate = func(reader io.ReaderAt, size int64) (backup.Manifest, error) {
+		manifest, err := validate(reader, size)
+		if err == nil && !reflect.DeepEqual(manifest, expected.Manifest) {
+			return backup.Manifest{}, ErrRestoreSelectionChanged
+		}
+		return manifest, err
+	}
+	return restoreFromArchive(ctx, path, directory, closeLive, ops)
+}
 
 // RestoreArchiveSelection is an observation for the App's selection state.
 // It does not grant permission to prepare or restore an archive.

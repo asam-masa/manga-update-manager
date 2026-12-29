@@ -30,13 +30,35 @@ func (a *App) withRestoreSwitchUsing(ctx context.Context, switchDatabase func(co
 func (a *App) restoreFromArchive(ctx context.Context, source string) error {
 	return a.withRestoreReservation(ctx, (*storage.Store).Close, func(directory string, closeLive func() error) (bool, error) {
 		result, err := application.RestoreFromArchive(ctx, source, directory, closeLive)
-		if result.RequiresRestart() {
-			a.mu.Lock()
-			a.retainedRestore = &result
-			a.mu.Unlock()
-		}
-		return !result.RequiresRestart(), err
+		return a.finishRestoreArchive(result, err)
 	})
+}
+
+var errRestoreSelectionExpired = errors.New("restore selection expired")
+
+func (a *App) startSelectedRestore(ctx context.Context, id string) error {
+	return a.withRestoreReservation(ctx, (*storage.Store).Close, func(directory string, closeLive func() error) (bool, error) {
+		a.mu.Lock()
+		choice := a.restoreSelection
+		if choice == nil || choice.id != id {
+			a.mu.Unlock()
+			return true, errRestoreSelectionExpired
+		}
+		a.restoreSelection = nil
+		a.mu.Unlock()
+		result, err := application.RestoreSelectedArchive(ctx, choice.path, directory, choice.observation, closeLive)
+		return a.finishRestoreArchive(result, err)
+	})
+}
+
+func (a *App) finishRestoreArchive(result application.RestoreArchiveResult, err error) (bool, error) {
+	if result.RequiresRestart() {
+		a.mu.Lock()
+		a.retainedRestore = &result
+		a.mu.Unlock()
+		return false, err
+	}
+	return true, err
 }
 
 func (a *App) withRestoreReservation(ctx context.Context, closeStore func(*storage.Store) error,
