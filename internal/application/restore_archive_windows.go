@@ -23,10 +23,14 @@ func (r RestoreArchiveResult) RequiresRestart() bool {
 // RestoreFromArchive requires the storage lock and quiescent normal use.
 // closeLive must confirm the old store has been closed before returning nil.
 func RestoreFromArchive(ctx context.Context, source, directory string, closeLive func() error) (RestoreArchiveResult, error) {
+	return restoreFromArchive(ctx, source, directory, closeLive, restorePreparationOperations())
+}
+
+func restoreFromArchive(ctx context.Context, source, directory string, closeLive func() error, ops restorePrepareOps) (RestoreArchiveResult, error) {
 	if closeLive == nil {
 		return RestoreArchiveResult{}, errors.New("missing live store close operation")
 	}
-	prepared, err := PrepareRestore(ctx, source, directory)
+	prepared, err := prepareRestore(ctx, source, directory, ops)
 	if err != nil {
 		if RestoreArchiveReleaseUnconfirmed(err) {
 			return RestoreArchiveResult{failure: err}, err

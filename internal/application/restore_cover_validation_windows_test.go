@@ -125,7 +125,11 @@ func TestRestoreArchiveRunsSwitchAfterValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := false
-	result, err := RestoreFromArchive(ctx, f.source, f.root, func() error {
+	selection, err := InspectRestoreArchive(ctx, f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := RestoreSelectedArchive(ctx, f.source, f.root, selection, func() error {
 		closed = true
 		if _, err := os.Stat(filepath.Join(f.root, "restore-active")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("plan published before live close: %v", err)

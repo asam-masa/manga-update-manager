@@ -57,6 +57,29 @@ func TestRestoreSelectionExpiresOnReplacementAndCancel(t *testing.T) {
 	if err != nil || cancelled.ID != "" || a.cancelRestoreSelection(third.ID) {
 		t.Fatalf("picker cancellation left a selection: %+v, %v", cancelled, err)
 	}
+	next, err := a.selectRestoreArchiveUsing(ctx, choose, inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.startSelectedRestore(ctx, next.ID); !errors.Is(err, application.ErrRestoreSelectionChanged) {
+		t.Fatalf("replacement archive accepted: %v", err)
+	}
+	if err := a.startSelectedRestore(ctx, next.ID); !errors.Is(err, errRestoreSelectionExpired) {
+		t.Fatalf("consumed selection reused: %v", err)
+	}
+	if a.restoreStoreCloseAttempted || a.store.CheckAdmission() != nil {
+		t.Fatal("rejected archive stopped the live store")
+	}
 }
 
 func TestRestoreSelectionUnconfirmedReleaseRetainsLock(t *testing.T) {
@@ -81,5 +104,32 @@ func TestRestoreSelectionUnconfirmedReleaseRetainsLock(t *testing.T) {
 	if !errors.Is(err, platform.ErrRestoreSourceRelease) || !errors.Is(a.restoreSelectionErr, platform.ErrRestoreSourceRelease) ||
 		closed || a.retainedRestoreLock == nil {
 		t.Fatalf("unconfirmed release: err=%v, lock closed=%v", err, closed)
+	}
+}
+
+func TestStartSelectedRestoreOrdersCancellationAndDuplicateStart(t *testing.T) {
+	a := testApp(t, backupAppRoot(t))
+	ctx := t.Context()
+	if _, err := a.LoadCoverWarnings(); err != nil {
+		t.Fatal(err)
+	}
+	a.restoreSelection = &restoreArchiveChoice{id: "fixture"}
+	end, err := a.operationGate.BeginNormal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	done := make(chan error, 1)
+	go func() { done <- a.startSelectedRestore(ctx, "fixture") }()
+	waitAppGate(t, a, application.ErrOperationsPaused)
+	if err := a.startSelectedRestore(ctx, "fixture"); !errors.Is(err, application.ErrBackupBusy) {
+		t.Fatalf("competing start: %v", err)
+	}
+	if !a.cancelRestoreSelection("fixture") {
+		t.Fatal("confirmation could not be cancelled before consumption")
+	}
+	end()
+	if err := <-done; !errors.Is(err, errRestoreSelectionExpired) {
+		t.Fatalf("cancelled selection started: %v", err)
 	}
 }
