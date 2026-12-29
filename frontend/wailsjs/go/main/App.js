@@ -6,6 +6,10 @@ export function CancelBackup(arg1) {
   return window['go']['main']['App']['CancelBackup'](arg1);
 }
 
+export function CancelRestoreSelection(arg1) {
+  return window['go']['main']['App']['CancelRestoreSelection'](arg1);
+}
+
 export function CreateWork(arg1) {
   return window['go']['main']['App']['CreateWork'](arg1);
 }
@@ -110,6 +114,10 @@ export function SelectAndStartBackup() {
   return window['go']['main']['App']['SelectAndStartBackup']();
 }
 
+export function SelectRestoreArchive() {
+  return window['go']['main']['App']['SelectRestoreArchive']();
+}
+
 export function SelectWorkCover(arg1) {
   return window['go']['main']['App']['SelectWorkCover'](arg1);
 }
@@ -132,6 +140,10 @@ export function SetWorkListMode(arg1) {
 
 export function SetWorkSort(arg1) {
   return window['go']['main']['App']['SetWorkSort'](arg1);
+}
+
+export function StartRestore(arg1) {
+  return window['go']['main']['App']['StartRestore'](arg1);
 }
 
 export function Status() {

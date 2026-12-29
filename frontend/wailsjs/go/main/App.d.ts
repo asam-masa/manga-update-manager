@@ -4,6 +4,8 @@ import {main} from '../models';
 
 export function CancelBackup(arg1:string):Promise<main.BackupCancelDTO>;
 
+export function CancelRestoreSelection(arg1:string):Promise<boolean>;
+
 export function CreateWork(arg1:main.CreateWorkInput):Promise<main.WorkDTO>;
 
 export function DeleteTag(arg1:main.TagDeletePreviewDTO):Promise<main.TagChangeResult>;
@@ -56,6 +58,8 @@ export function RenameTag(arg1:main.TagDTO,arg2:string):Promise<main.TagChangeRe
 
 export function SelectAndStartBackup():Promise<main.BackupStartDTO>;
 
+export function SelectRestoreArchive():Promise<main.RestoreSelectionDTO>;
+
 export function SelectWorkCover(arg1:number):Promise<main.SelectWorkCoverResult>;
 
 export function SelectWorkCoverWithOperation(arg1:number,arg2:string):Promise<main.SelectWorkCoverResult>;
@@ -67,5 +71,7 @@ export function SetShowFutureSchedules(arg1:boolean):Promise<void>;
 export function SetWorkListMode(arg1:string):Promise<void>;
 
 export function SetWorkSort(arg1:string):Promise<void>;
+
+export function StartRestore(arg1:string):Promise<main.RestoreStartDTO>;
 
 export function Status():Promise<string>;

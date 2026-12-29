@@ -719,6 +719,40 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class RestoreSelectionDTO {
+	    cancelled: boolean;
+	    id: string;
+	    fileName: string;
+	    createdAt: string;
+	    included: number;
+	    omitted: number;
+
+	    static createFrom(source: any = {}) {
+	        return new RestoreSelectionDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cancelled = source["cancelled"];
+	        this.id = source["id"];
+	        this.fileName = source["fileName"];
+	        this.createdAt = source["createdAt"];
+	        this.included = source["included"];
+	        this.omitted = source["omitted"];
+	    }
+	}
+	export class RestoreStartDTO {
+	    status: string;
+
+	    static createFrom(source: any = {}) {
+	        return new RestoreStartDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	    }
+	}
 	export class SelectWorkCoverResult {
 	    cancelled: boolean;
 	    work?: WorkDTO;

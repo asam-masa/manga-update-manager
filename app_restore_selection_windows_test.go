@@ -71,8 +71,8 @@ func TestRestoreSelectionExpiresOnReplacementAndCancel(t *testing.T) {
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.startSelectedRestore(ctx, next.ID); !errors.Is(err, application.ErrRestoreSelectionChanged) {
-		t.Fatalf("replacement archive accepted: %v", err)
+	if got := a.StartRestore(next.ID); got.Status != "selection_changed" {
+		t.Fatalf("replacement archive outcome: %+v", got)
 	}
 	if err := a.startSelectedRestore(ctx, next.ID); !errors.Is(err, errRestoreSelectionExpired) {
 		t.Fatalf("consumed selection reused: %v", err)
