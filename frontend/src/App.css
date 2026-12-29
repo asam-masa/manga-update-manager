@@ -173,6 +173,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 .edit-site-date input { margin-bottom: 0; min-width: 0; }
 .edit-footer { display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid #dfe3e8; padding-top: 12px; margin-top: 12px; flex-shrink: 0; }
 .edit-footer .primary-button { width: auto; }
+.restore-actions { flex-wrap: wrap; }
+.restore-selection dd { margin: 0 0 8px; overflow-wrap: anywhere; }
+.restore-selection dt { font-weight: 600; }
 .edit-feedback { overflow-y: auto; max-height: 25vh; flex-shrink: 0; }
 .work-tag-editor { margin-bottom: 20px; }
 .work-tag-editor h3 { font-size: 0.875rem; margin-bottom: 8px; }

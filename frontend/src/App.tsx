@@ -12,6 +12,7 @@ import {EditWorkDialog} from './EditWorkDialog';
 import {DeleteWorkDialog} from './DeleteWorkDialog';
 import {TagManagementDialog} from './TagManagementDialog';
 import {BackupDialog} from './BackupDialog';
+import {RestoreDialog} from './RestoreDialog';
 import {useBackupSession} from './use-backup-session';
 import {useBackupLocations} from './use-backup-locations';
 import {TagManagementNotices} from './TagManagementNotices';
@@ -76,6 +77,8 @@ function App() {
     const backupLocations = useBackupLocations(backup.status?.state === 'finished'
         && backup.result?.executionId === backup.status.executionId ? backup.status.executionId : null);
     const [backupOpen, setBackupOpen] = useState(false);
+    const [restoreOpen, setRestoreOpen] = useState(false);
+    const restoreButton = useRef<HTMLButtonElement>(null);
     const backupButton = useRef<HTMLButtonElement>(null);
     const backupBusy = backup.selecting || backup.cancelling || backup.reconciling
         || (backup.status !== null && backup.status.state !== 'idle' && backup.status.state !== 'finished');
@@ -345,6 +348,19 @@ function App() {
             button?.focus({preventScroll: true});
         });
     }
+    function openRestore() {
+        if (modal.current) return;
+        ++navigationRevision.current; setTagFilterOpen(false);
+        modal.current = true; setRestoreOpen(true);
+    }
+    function closeRestore() {
+        modal.current = false; setRestoreOpen(false);
+        requestAnimationFrame(() => {
+            const button = restoreButton.current;
+            if (modal.current || (document.activeElement !== document.body && document.activeElement !== button)) return;
+            button?.focus({preventScroll: true});
+        });
+    }
     useEffect(() => {
         // Reconnect after a renderer reload without starting another backup.
         if (backup.status && backup.status.state !== 'idle' && backup.status.state !== 'finished' && !backupOpen) openBackup();
@@ -456,6 +472,7 @@ function App() {
                     {backup.result.notices.map((notice, index) => <p key={`${notice.code}-${index}`}>{notice.message}</p>)}
                     <p>バックアップを開くと、直近の結果概要を確認できます。</p>
                 </section>}
+            {restoreOpen && <RestoreDialog onClose={closeRestore} />}
             {backupOpen && <BackupDialog status={backup.status} result={backup.result} fresh={backup.fresh && !backup.reconciling}
                 selecting={backup.selecting} cancelling={backup.cancelling} confirming={backup.reconciling}
                 locations={backupLocations} error={backup.commandError || backup.error} onStart={() => {void backup.start();}}
@@ -525,6 +542,7 @@ function App() {
                     <div className="search-controls">
                         <button ref={tagManagementButton} type="button" className="secondary-button" aria-haspopup="dialog" onClick={openTagManagement}>タグ管理</button>
                         <button ref={backupButton} type="button" className="secondary-button" aria-haspopup="dialog" onClick={openBackup}>バックアップ</button>
+                        <button ref={restoreButton} type="button" className="secondary-button" aria-haspopup="dialog" onClick={openRestore}>復元</button>
                         <label htmlFor="title-search" className="visually-hidden">漫画名で検索</label>
                         <input ref={searchElement} id="title-search" type="search" placeholder="漫画名で検索" value={searchInput}
                             onCompositionStart={() => { composingSearch.current = true; }}
