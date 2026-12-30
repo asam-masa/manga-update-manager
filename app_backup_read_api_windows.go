@@ -166,41 +166,14 @@ func (a *App) GetBackupLocations(executionID string) (BackupLocationsDTO, error)
 }
 
 func backupLocationsDTO(id, destination string, r *backupResultOverview) BackupLocationsDTO {
-	out := BackupLocationsDTO{ExecutionID: id, Destination: destination, Publication: "unknown", Candidates: []BackupLocationDTO{}}
+	var cleanupTemporary string
+	var temporaryAbsent bool
+	if r.Save.Cleanup != nil {
+		cleanupTemporary, temporaryAbsent = r.Save.Cleanup.TemporaryPath, r.Save.Cleanup.Absent
+	}
+	var additional []desktop.BackupLocation
 	add := func(kind, path string) {
-		if path == "" {
-			return
-		}
-		item := BackupLocationDTO{Kind: kind, Path: path}
-		for _, existing := range out.Candidates {
-			if existing == item {
-				return
-			}
-		}
-		out.Candidates = append(out.Candidates, item)
-	}
-	p := r.Save.Publication
-	switch p.State {
-	case platform.BackupPublishConfirmed:
-		out.Publication = "confirmed"
-	case platform.BackupPublishCollision:
-		out.Publication = "collision"
-	case platform.BackupPublishNotAttempted:
-		out.Publication = "not_attempted"
-	}
-	if p.State == platform.BackupPublishConfirmed {
-		out.ConfirmedPath = p.FinalPath
-	} else {
-		if r.Save.Cleanup == nil || !r.Save.Cleanup.Absent {
-			add("temporary_zip", p.TemporaryPath)
-			if r.Save.Cleanup != nil {
-				add("temporary_zip", r.Save.Cleanup.TemporaryPath)
-			}
-		}
-		if p.State != platform.BackupPublishNotAttempted && p.State != platform.BackupPublishCollision {
-			add("publication_target", destination)
-			add("publication_target", p.FinalPath)
-		}
+		additional = append(additional, desktop.BackupLocation{Kind: kind, Path: path})
 	}
 	var output *platform.BackupTempError
 	if errors.As(r.OutputCreationError, &output) {
@@ -222,5 +195,13 @@ func backupLocationsDTO(id, destination string, r *backupResultOverview) BackupL
 	if errors.As(r.CreationError, &directory) {
 		add("work_directory", directory.Path)
 	}
-	return out
+	locations := desktop.PresentBackupLocations(destination, r.Save.Publication, cleanupTemporary, temporaryAbsent, additional)
+	candidates := make([]BackupLocationDTO, len(locations.Candidates))
+	for i, candidate := range locations.Candidates {
+		candidates[i] = BackupLocationDTO(candidate)
+	}
+	return BackupLocationsDTO{
+		ExecutionID: id, Destination: destination, Publication: locations.Publication,
+		ConfirmedPath: locations.ConfirmedPath, Candidates: candidates,
+	}
 }
