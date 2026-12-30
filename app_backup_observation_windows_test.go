@@ -86,10 +86,10 @@ func TestAppBackupOmissionOutcomes(t *testing.T) {
 			}
 			available := mode == "success" || mode == "post-sync" || mode == "unknown"
 			if available {
-				if r.Omissions.WorkNamesState != backupWorkNamesAvailable || len(r.Omissions.Works) != 1 || r.Omissions.DetailError != nil {
+				if r.Omissions.WorkNamesState != application.BackupWorkNamesAvailable || len(r.Omissions.Works) != 1 || r.Omissions.DetailError != nil {
 					t.Fatal(r.Omissions)
 				}
-			} else if r.Omissions.WorkNamesState != backupWorkNamesUnavailable || r.Omissions.Works != nil || r.Omissions.DetailError == nil {
+			} else if r.Omissions.WorkNamesState != application.BackupWorkNamesUnavailable || r.Omissions.Works != nil || r.Omissions.DetailError == nil {
 				t.Fatal("partial or unknown details became available", r.Omissions)
 			}
 			if mode == "success" || mode == "detail" || mode == "limit" {
@@ -117,19 +117,19 @@ func TestAppBackupOmissionOutcomes(t *testing.T) {
 
 func TestAppBackupOmissionUnknownAndEmpty(t *testing.T) {
 	a, root := backupArchiveApp(t)
-	var before backupOmissionObservation
-	if before.Known || before.WorkNamesState != backupWorkNamesUnobserved {
+	var before application.BackupOmissionObservation
+	if before.Known || before.WorkNamesState != application.BackupWorkNamesUnobserved {
 		t.Fatal(before)
 	}
 	r, err := a.saveBackupArchive(context.Background(), filepath.Join(root, "empty.zip"), time.Now(), "synthetic")
-	if err != nil || !r.Omissions.Known || r.Omissions.Images == nil || len(r.Omissions.Images) != 0 || r.Omissions.WorkNamesState != backupWorkNamesAvailable || len(r.Omissions.Works) != 0 {
+	if err != nil || !r.Omissions.Known || r.Omissions.Images == nil || len(r.Omissions.Images) != 0 || r.Omissions.WorkNamesState != application.BackupWorkNamesAvailable || len(r.Omissions.Works) != 0 {
 		t.Fatal("known empty and unobserved confused", r.Omissions, err)
 	}
 }
 
 func TestAppBackupOmissionsSurviveLaterMetadataFailure(t *testing.T) {
 	a, _ := backupArchiveApp(t)
-	var observation backupOmissionObservation
+	var observation application.BackupOmissionObservation
 	r, err := a.useBackupArchiveObserved(context.Background(), time.Now(), "synthetic",
 		func(ctx context.Context, root string) (application.BackupDatabaseWork, error) {
 			return platform.CreateBackupDatabaseWork(ctx, root)
@@ -140,10 +140,10 @@ func TestAppBackupOmissionsSurviveLaterMetadataFailure(t *testing.T) {
 			return nil
 		}, nil, func(ctx context.Context, path string, manifest []byte) error {
 			var err error
-			observation, err = a.observeBackupOmissions(ctx, path, manifest, storage.DatabaseCopyCoverWorks)
+			observation, err = application.ObserveBackupOmissions(ctx, path, manifest, storage.DatabaseCopyCoverWorks, a.checkBackupState)
 			return err
 		}, nil, a.runBackupDatabaseFinalized)
-	if !errors.Is(err, storage.ErrDatabaseCopyRelease) || !errors.Is(r.FinishError, errBackupReleaseUnverified) || r.Manifest != nil || r.Covers.Images != nil || !observation.Known || observation.WorkNamesState != backupWorkNamesAvailable {
+	if !errors.Is(err, storage.ErrDatabaseCopyRelease) || !errors.Is(r.FinishError, errBackupReleaseUnverified) || r.Manifest != nil || r.Covers.Images != nil || !observation.Known || observation.WorkNamesState != application.BackupWorkNamesAvailable {
 		t.Fatal("confirmed observation lost with prepared artifacts", r, observation, err)
 	}
 }
@@ -152,14 +152,14 @@ func TestBackupRunRetainsUnavailableDetails(t *testing.T) {
 	var s backupRunState
 	cause := errors.Join(storage.ErrDatabaseCopyCoverWorks, storage.ErrDatabaseCopyRelease)
 	run, err := s.start(context.Background(), "synthetic.zip", func(context.Context, application.BackupExecutionID) (backupSaveRunResult, error) {
-		return backupSaveRunResult{Omissions: backupOmissionObservation{Known: true, WorkNamesState: backupWorkNamesUnavailable, DetailError: cause}}, cause
+		return backupSaveRunResult{Omissions: application.BackupOmissionObservation{Known: true, WorkNamesState: application.BackupWorkNamesUnavailable, DetailError: cause}}, cause
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitBackupRun(t, run.done)
 	got := s.snapshot().result
-	if got == nil || !errors.Is(got.err, storage.ErrDatabaseCopyRelease) || !got.save.Omissions.Known || got.save.Omissions.WorkNamesState != backupWorkNamesUnavailable || got.save.Omissions.Works != nil || !errors.Is(got.save.Omissions.DetailError, cause) {
+	if got == nil || !errors.Is(got.err, storage.ErrDatabaseCopyRelease) || !got.save.Omissions.Known || got.save.Omissions.WorkNamesState != application.BackupWorkNamesUnavailable || got.save.Omissions.Works != nil || !errors.Is(got.save.Omissions.DetailError, cause) {
 		t.Fatal("unavailable details or release cause lost", got)
 	}
 }
