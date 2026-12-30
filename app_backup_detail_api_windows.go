@@ -140,54 +140,6 @@ var (
 	errBackupDetailImage       = errors.New("omitted backup image not found")
 )
 
-// Internal views only. Raw causes are immutable diagnostics, not public DTOs.
-// Counts are nil when unknown; a pointer to zero is an observed empty result.
-type backupResultOverview struct {
-	backupDatabaseRunResult
-	Save                   application.BackupSaveResult
-	OutputCreationError    error
-	OutputReleaseConfirmed bool
-	OmittedImageCount      *int
-	WorkNamesState         application.BackupWorkNamesState
-	WorkCount              *int
-	DetailError            error
-	Err                    error
-}
-
-type backupRunOverview struct {
-	execution   application.BackupExecutionSnapshot
-	progress    backupRunProgress
-	destination string
-	result      *backupResultOverview // Nil until cleanup/result storage finishes.
-}
-
-func (s *backupRunState) overview() backupRunOverview {
-	header, stored := s.inspect()
-	view := backupRunOverview{execution: header.execution, progress: header.progress, destination: header.destination}
-	if stored == nil {
-		return view
-	}
-	r := stored.save // No Manifest/Covers/Works cloning for status polling.
-	result := &backupResultOverview{backupDatabaseRunResult: r.backupDatabaseRunResult, Save: r.Save,
-		OutputCreationError: r.OutputCreationError, OutputReleaseConfirmed: r.OutputReleaseConfirmed,
-		WorkNamesState: r.Omissions.WorkNamesState, DetailError: r.Omissions.DetailError, Err: stored.err}
-	result.Warnings = slices.Clone(result.Warnings)
-	if result.Save.Cleanup != nil {
-		cleanup := *result.Save.Cleanup
-		result.Save.Cleanup = &cleanup
-	}
-	if r.Omissions.Known {
-		count := len(r.Omissions.Images)
-		result.OmittedImageCount = &count
-	}
-	if r.Omissions.WorkNamesState == application.BackupWorkNamesAvailable {
-		count := len(r.Omissions.Works)
-		result.WorkCount = &count
-	}
-	view.result = result
-	return view
-}
-
 type backupPageInfo struct {
 	ID                           application.BackupExecutionID
 	Page, PageSize, Pages, Total int
