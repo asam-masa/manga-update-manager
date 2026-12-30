@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -70,7 +71,7 @@ func backupStartAPIError(err error) error {
 		return api
 	}
 	switch {
-	case errors.Is(err, errFileSelectionBusy):
+	case errors.Is(err, desktop.ErrFileSelectionBusy):
 		return &APIError{Code: "file_selection_busy", Message: "別の選択画面を閉じてから、もう一度操作してください。"}
 	case errors.Is(err, application.ErrBackupBusy):
 		return &APIError{Code: "backup_in_progress", Message: "バックアップの保存先選択中または処理中です。結果を確認してから再度操作してください。"}
@@ -115,7 +116,7 @@ func (a *App) selectBackupRun(choose func(context.Context) (string, error),
 	if err := a.checkBackupStart(ctx); err != nil {
 		return backupRun{}, err
 	}
-	path, err := a.fileSelections.choose(ctx, choose)
+	path, err := a.fileSelections.Choose(ctx, choose)
 	if err != nil || path == "" {
 		return backupRun{}, err
 	}

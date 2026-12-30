@@ -133,7 +133,7 @@ func TestBackupStartAPISelectionAndNaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	op.End()
-	_, err = a.fileSelections.choose(context.Background(), func(context.Context) (string, error) {
+	_, err = a.fileSelections.Choose(context.Background(), func(context.Context) (string, error) {
 		if _, err := a.SelectAndStartBackup(); errorCode(t, err) != "file_selection_busy" {
 			t.Fatal(err)
 		}

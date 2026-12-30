@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 )
 
 func TestBackupSelectionCloseDoesNotStackNotice(t *testing.T) {
@@ -32,7 +33,7 @@ func TestBackupSelectionCloseDoesNotStackNotice(t *testing.T) {
 	}
 	finish()
 	waitBackupRun(t, done)
-	_, err := a.fileSelections.choose(context.Background(), func(context.Context) (string, error) { return "", nil })
+	_, err := a.fileSelections.Choose(context.Background(), func(context.Context) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal("selection gate leaked", err)
 	}
@@ -60,15 +61,15 @@ func TestBackupCloseNoticePreventsRacingPicker(t *testing.T) {
 	called := false
 	a.backupBusyNotice = func(ctx context.Context) {
 		called = true
-		_, err := a.fileSelections.choose(ctx, func(context.Context) (string, error) { t.Error("picker raced notice"); return "", nil })
-		if !errors.Is(err, errFileSelectionBusy) {
+		_, err := a.fileSelections.Choose(ctx, func(context.Context) (string, error) { t.Error("picker raced notice"); return "", nil })
+		if !errors.Is(err, desktop.ErrFileSelectionBusy) {
 			t.Error(err)
 		}
 	}
 	if !a.beforeClose(context.Background()) || !called {
 		t.Fatal("processing notice lost")
 	}
-	_, err = a.fileSelections.choose(context.Background(), func(context.Context) (string, error) { return "", nil })
+	_, err = a.fileSelections.Choose(context.Background(), func(context.Context) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal("notice gate leaked", err)
 	}
