@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -213,4 +214,19 @@ func assertBackupImagesPaused(t *testing.T, a *App) {
 	if !a.beforeClose(context.Background()) {
 		t.Fatal("exit allowed during image inspection/DB cleanup")
 	}
+}
+
+// inspectBackupImages prepares metadata only. No public Wails API exposes it.
+// The copy reader and inventory are not a saved or publishable backup.
+func (a *App) inspectBackupImages(ctx context.Context) (backupImagesRunResult, error) {
+	return a.runBackupImages(ctx, func(ctx context.Context, directory string) (application.BackupDatabaseWork, error) {
+		return platform.CreateBackupDatabaseWork(ctx, directory)
+	}, application.InspectBackupCopyCovers)
+}
+
+func (a *App) runBackupImages(ctx context.Context,
+	create func(context.Context, string) (application.BackupDatabaseWork, error),
+	inspect func(context.Context, string, string, *application.CoverOperations) (application.BackupCoverInventory, error),
+) (backupImagesRunResult, error) {
+	return a.useBackupImages(ctx, create, inspect, func(context.Context, io.ReaderAt, int64, string, application.BackupCoverInventory) error { return nil }, nil, nil, a.runBackupDatabaseFinalized)
 }
