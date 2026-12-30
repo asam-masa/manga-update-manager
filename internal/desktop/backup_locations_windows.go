@@ -17,7 +17,7 @@ type BackupLocations struct {
 func PresentBackupLocations(destination string, publication platform.BackupPublication,
 	cleanupTemporary string, temporaryAbsent bool, additional []BackupLocation,
 ) BackupLocations {
-	out := BackupLocations{Publication: "unknown", Candidates: []BackupLocation{}}
+	out := BackupLocations{Publication: BackupPublicationLabel(publication.State), Candidates: []BackupLocation{}}
 	add := func(kind, path string) {
 		if path == "" {
 			return
@@ -31,14 +31,6 @@ func PresentBackupLocations(destination string, publication platform.BackupPubli
 		out.Candidates = append(out.Candidates, item)
 	}
 	p := publication
-	switch p.State {
-	case platform.BackupPublishConfirmed:
-		out.Publication = "confirmed"
-	case platform.BackupPublishCollision:
-		out.Publication = "collision"
-	case platform.BackupPublishNotAttempted:
-		out.Publication = "not_attempted"
-	}
 	if p.State == platform.BackupPublishConfirmed {
 		out.ConfirmedPath = p.FinalPath
 	} else {
