@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/manga"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
@@ -37,7 +38,7 @@ type App struct {
 	operationGate          application.OperationGate
 	coverProgress          coverProgressState
 	backupRuns             backupRunState
-	fileSelections         fileSelectionGate
+	fileSelections         desktop.FileSelectionGate
 	chooseCover            func(context.Context) (string, error)
 	chooseBackup           func(context.Context, string) (string, error) // Set before startup; nil uses the native save picker.
 	coverSelectionFinished func(context.Context, int64, string)

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 	"github.com/asam-masa/manga-update-manager/internal/thumbnail"
@@ -169,7 +170,7 @@ func coverWarnings(codes []string, prefix string) []CoverWarningDTO {
 }
 
 func coverAPIError(err error) error {
-	if errors.Is(err, errFileSelectionBusy) {
+	if errors.Is(err, desktop.ErrFileSelectionBusy) {
 		return &APIError{Code: "file_selection_busy", Message: "別の選択画面を閉じてから、もう一度操作してください。"}
 	}
 	if errors.Is(err, storage.ErrWorkCoverOutcomeUnknown) {
@@ -223,7 +224,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		} else if errors.Is(err, application.ErrBackupBusy) {
 			// Do not stack a message dialog over a native file picker. Reserve
 			// the same gate through the notice, so a picker cannot race it open.
-			_, _ = a.fileSelections.choose(ctx, func(ctx context.Context) (string, error) {
+			_, _ = a.fileSelections.Choose(ctx, func(ctx context.Context) (string, error) {
 				a.backupBusyNotice(ctx)
 				return "", nil
 			})
@@ -319,4 +320,8 @@ func (a *App) LoadCoverWarnings() ([]CoverWarningDTO, error) {
 	result := make([]CoverWarningDTO, len(a.coverCleanupWarnings))
 	copy(result, a.coverCleanupWarnings)
 	return result, nil
+}
+
+func (a *App) selectCoverFile(ctx context.Context) (string, error) {
+	return a.fileSelections.Choose(ctx, a.chooseCover)
 }

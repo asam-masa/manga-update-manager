@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 )
 
 func TestBackupSelectionAdmissionAndHandoff(t *testing.T) {
@@ -108,7 +109,7 @@ func TestCoverSelectionRejectsBackupWithoutQueue(t *testing.T) {
 	if _, err := a.selectBackupRun(func(context.Context) (string, error) {
 		t.Error("queued/second picker opened")
 		return "unexpected.zip", nil
-	}, syntheticBackupSuccess); !errors.Is(err, errFileSelectionBusy) {
+	}, syntheticBackupSuccess); !errors.Is(err, desktop.ErrFileSelectionBusy) {
 		t.Fatal(err)
 	}
 	finish()
@@ -169,7 +170,7 @@ func TestBackupSelectionFailuresKeepResult(t *testing.T) {
 				t.Fatal("reservation leaked", reserveErr)
 			}
 			op.End()
-			if _, err := a.fileSelections.choose(context.Background(), func(context.Context) (string, error) { return "", nil }); err != nil {
+			if _, err := a.fileSelections.Choose(context.Background(), func(context.Context) (string, error) { return "", nil }); err != nil {
 				t.Fatal("picker leaked", err)
 			}
 		})

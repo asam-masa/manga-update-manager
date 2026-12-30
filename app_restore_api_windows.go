@@ -122,7 +122,7 @@ func (a *App) selectRestoreArchiveUsing(ctx context.Context, choose func(context
 	if !ready {
 		return preview, unavailableError()
 	}
-	path, err := a.fileSelections.choose(ctx, choose)
+	path, err := a.fileSelections.Choose(ctx, choose)
 	if err = errors.Join(err, ctx.Err()); err != nil || path == "" {
 		return preview, err
 	}
