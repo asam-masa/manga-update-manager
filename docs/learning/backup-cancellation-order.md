@@ -64,7 +64,7 @@ DB片付けの後に公開し、さらに出力を片付けるため、「片付
 
 ## 進捗の通知と実行制御を分ける（#565）
 
-`app_backup_progress_windows.go`の`reportStage`と、`BackupExecutions.BeginPublication`を比較する。「保存確定の段階を通知した」という値だけでは、取消と保存確定の先後を保証できない。画面の段階と取消可否は、別の役割を持つ情報として読む。
+`app_backup_run_windows.go`の`reportStage`と、`BackupExecutions.BeginPublication`を比較する。「保存確定の段階を通知した」という値だけでは、取消と保存確定の先後を保証できない。画面の段階と取消可否は、別の役割を持つ情報として読む。
 
 `backupRunState`の`start`・`finish`・`snapshot`では、時計を取得してからロックを取る。試験用の時計も関数なので、ロック内で呼ぶと待機や再入の原因になり得る。`TestBackupProgressClockOutsideLock`で、時計が所有者のロックを取れることを確認する。取得時刻とロック取得には隙間があるため、厳密な時刻の保証ではない。
 
