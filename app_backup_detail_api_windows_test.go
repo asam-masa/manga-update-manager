@@ -164,20 +164,20 @@ func TestBackupAPIDetailDTOs(t *testing.T) {
 }
 
 func TestBackupAPIDetailAvailability(t *testing.T) {
-	for _, state := range []backupWorkNamesState{backupWorkNamesUnobserved, backupWorkNamesUnavailable, backupWorkNamesAvailable} {
+	for _, state := range []application.BackupWorkNamesState{application.BackupWorkNamesUnobserved, application.BackupWorkNamesUnavailable, application.BackupWorkNamesAvailable} {
 		var a App
 		r := backupDetailsFixture(1, 0)
 		r.Omissions.WorkNamesState = state
 		id := retainBackupAPIResult(t, &a, r)
 		got, err := a.GetBackupOmittedImageWorks(id, r.Omissions.Images[0].ID, 1)
-		if state == backupWorkNamesAvailable {
+		if state == application.BackupWorkNamesAvailable {
 			data, jsonErr := json.Marshal(got)
 			if err != nil || jsonErr != nil || got.Items == nil || !strings.Contains(string(data), `"items":[]`) {
 				t.Fatal(got, err, jsonErr)
 			}
 		} else {
 			want := "backup_details_unobserved"
-			if state == backupWorkNamesUnavailable {
+			if state == application.BackupWorkNamesUnavailable {
 				want = "backup_work_names_unavailable"
 			}
 			if errorCode(t, err) != want {

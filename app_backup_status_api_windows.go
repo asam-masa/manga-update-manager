@@ -61,9 +61,9 @@ func (a *App) GetBackupStatus() BackupStatusDTO {
 		result.Publication = "confirmed"
 	}
 	switch r.WorkNamesState {
-	case backupWorkNamesUnobserved:
+	case application.BackupWorkNamesUnobserved:
 		result.WorkNamesState = "unobserved"
-	case backupWorkNamesAvailable:
+	case application.BackupWorkNamesAvailable:
 		result.WorkNamesState = "available"
 	}
 	result.HasWarnings = hasBackupResultWarnings(r)
@@ -75,6 +75,6 @@ func hasBackupResultWarnings(r *backupResultOverview) bool {
 	return r.Err != nil || r.DetailError != nil || r.CreationError != nil ||
 		r.FinishError != nil || r.OutputCreationError != nil || len(r.Warnings) != 0 ||
 		(r.Save.Publication.State != platform.BackupPublishNotAttempted && r.Save.Publication.State != platform.BackupPublishCollision && r.Save.Publication.State != platform.BackupPublishConfirmed) ||
-		(r.WorkNamesState != backupWorkNamesUnobserved && r.WorkNamesState != backupWorkNamesAvailable) ||
+		(r.WorkNamesState != application.BackupWorkNamesUnobserved && r.WorkNamesState != application.BackupWorkNamesAvailable) ||
 		(r.OmittedImageCount != nil && *r.OmittedImageCount > 0)
 }

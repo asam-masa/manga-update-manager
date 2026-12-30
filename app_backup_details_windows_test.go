@@ -15,7 +15,7 @@ import (
 )
 
 func backupDetailsFixture(images, works int) backupSaveRunResult {
-	r := backupSaveRunResult{Omissions: backupOmissionObservation{Known: true, WorkNamesState: backupWorkNamesAvailable}}
+	r := backupSaveRunResult{Omissions: application.BackupOmissionObservation{Known: true, WorkNamesState: application.BackupWorkNamesAvailable}}
 	for i := range images {
 		id := fmt.Sprintf("%032x", i+1)
 		r.Omissions.Images = append(r.Omissions.Images, backup.OmittedImage{ID: id, Path: "covers/" + id + ".png", Reason: "missing"})
@@ -83,7 +83,7 @@ func TestBackupDetailPageBoundaries(t *testing.T) {
 }
 
 func TestBackupDetailAvailability(t *testing.T) {
-	for _, state := range []backupWorkNamesState{backupWorkNamesUnobserved, backupWorkNamesUnavailable, backupWorkNamesAvailable} {
+	for _, state := range []application.BackupWorkNamesState{application.BackupWorkNamesUnobserved, application.BackupWorkNamesUnavailable, application.BackupWorkNamesAvailable} {
 		r := backupDetailsFixture(1, 0)
 		r.Omissions.WorkNamesState = state
 		r.Omissions.DetailError = storage.ErrCopyCoverWorkLimit
@@ -95,10 +95,10 @@ func TestBackupDetailAvailability(t *testing.T) {
 		}
 		page, err := s.workPage(id, r.Omissions.Images[0].ID, 1)
 		want := errBackupDetailUnobserved
-		if state == backupWorkNamesUnavailable {
+		if state == application.BackupWorkNamesUnavailable {
 			want = errBackupDetailUnavailable
 		}
-		if state == backupWorkNamesAvailable {
+		if state == application.BackupWorkNamesAvailable {
 			if err != nil || page.Items == nil || page.Total != 0 || *view.result.WorkCount != 0 {
 				t.Fatal(page, err, view)
 			}

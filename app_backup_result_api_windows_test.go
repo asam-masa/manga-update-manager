@@ -51,7 +51,7 @@ func TestBackupResultAPIClassification(t *testing.T) {
 				r.FinishError = errBackupReleaseUnverified
 				want, retry = "saved_with_warnings", false
 			case "details":
-				r.Omissions.WorkNamesState = backupWorkNamesUnavailable
+				r.Omissions.WorkNamesState = application.BackupWorkNamesUnavailable
 				r.Omissions.DetailError = cause
 				want, notice = "saved_with_warnings", "work_names_unavailable"
 			case "cleanup":

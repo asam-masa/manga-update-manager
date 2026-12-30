@@ -23,7 +23,7 @@ type backupSaveFile interface {
 type backupSaveRunResult struct {
 	backupManifestRunResult
 	Save                   application.BackupSaveResult
-	Omissions              backupOmissionObservation
+	Omissions              application.BackupOmissionObservation
 	OutputCreationError    error
 	OutputReleaseConfirmed bool
 }
@@ -96,7 +96,7 @@ func (a *App) runBackupSaveWithDatabase(ctx context.Context, destination string,
 			return result.OutputReleaseConfirmed, err
 		}, func(ctx context.Context, copyPath string, manifest []byte) error {
 			var detailErr error
-			result.Omissions, detailErr = a.observeBackupOmissions(ctx, copyPath, manifest, loadDetails)
+			result.Omissions, detailErr = application.ObserveBackupOmissions(ctx, copyPath, manifest, loadDetails, a.checkBackupState)
 			return detailErr
 		}, report, database)
 	return result, err

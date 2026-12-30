@@ -29,7 +29,7 @@ type backupResultOverview struct {
 	OutputCreationError    error
 	OutputReleaseConfirmed bool
 	OmittedImageCount      *int
-	WorkNamesState         backupWorkNamesState
+	WorkNamesState         application.BackupWorkNamesState
 	WorkCount              *int
 	DetailError            error
 	Err                    error
@@ -61,7 +61,7 @@ func (s *backupRunState) overview() backupRunOverview {
 		count := len(r.Omissions.Images)
 		result.OmittedImageCount = &count
 	}
-	if r.Omissions.WorkNamesState == backupWorkNamesAvailable {
+	if r.Omissions.WorkNamesState == application.BackupWorkNamesAvailable {
 		count := len(r.Omissions.Works)
 		result.WorkCount = &count
 	}
@@ -147,10 +147,10 @@ func (s *backupRunState) workPage(id application.BackupExecutionID, imageID stri
 	if !slices.ContainsFunc(omissions.Images, func(image backup.OmittedImage) bool { return image.ID == imageID }) {
 		return backupWorkPage{}, errBackupDetailImage
 	}
-	if omissions.WorkNamesState == backupWorkNamesUnobserved {
+	if omissions.WorkNamesState == application.BackupWorkNamesUnobserved {
 		return backupWorkPage{}, errBackupDetailUnobserved
 	}
-	if omissions.WorkNamesState != backupWorkNamesAvailable {
+	if omissions.WorkNamesState != application.BackupWorkNamesAvailable {
 		return backupWorkPage{}, errBackupDetailUnavailable
 	}
 	total := 0

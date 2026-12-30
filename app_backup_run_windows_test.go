@@ -47,8 +47,8 @@ func TestBackupRunRetainsOutcomes(t *testing.T) {
 			original.Manifest = []byte("synthetic-metadata")
 			original.Covers.Images = []backup.Image{{ID: "image", Path: "synthetic-image"}}
 			original.Covers.OmittedImages = []backup.OmittedImage{{ID: "omitted", Reason: "missing"}}
-			original.Omissions = backupOmissionObservation{Known: true, Images: []backup.OmittedImage{{ID: "shared", Reason: "corrupt"}},
-				WorkNamesState: backupWorkNamesAvailable, Works: []storage.CopyCoverWork{{CoverID: "shared", WorkID: 1, Title: "保存時1"}, {CoverID: "shared", WorkID: 2, Title: "保存時2"}}}
+			original.Omissions = application.BackupOmissionObservation{Known: true, Images: []backup.OmittedImage{{ID: "shared", Reason: "corrupt"}},
+				WorkNamesState: application.BackupWorkNamesAvailable, Works: []storage.CopyCoverWork{{CoverID: "shared", WorkID: 1, Title: "保存時1"}, {CoverID: "shared", WorkID: 2, Title: "保存時2"}}}
 			original.Database.OperationError, original.Database.CleanupError = cause, cause
 			original.CreationError, original.FinishError, original.OutputCreationError = cause, cause, cause
 			run, err := s.start(context.Background(), "chosen.zip", func(context.Context, application.BackupExecutionID) (backupSaveRunResult, error) {

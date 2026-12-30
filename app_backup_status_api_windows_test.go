@@ -137,13 +137,13 @@ func TestBackupStatusAPIResultObservations(t *testing.T) {
 			t.Fatal(contains)
 		}
 	}
-	for _, availability := range []backupWorkNamesState{backupWorkNamesUnobserved, backupWorkNamesUnavailable, backupWorkNamesAvailable} {
+	for _, availability := range []application.BackupWorkNamesState{application.BackupWorkNamesUnobserved, application.BackupWorkNamesUnavailable, application.BackupWorkNamesAvailable} {
 		var a App
 		r := backupSaveRunResult{}
 		r.Omissions.WorkNamesState = availability
 		_ = retainBackupAPIResult(t, &a, r)
 		got := a.GetBackupStatus().Result
-		if got.OmittedImageCount != nil || (got.WorkCount != nil) != (availability == backupWorkNamesAvailable) {
+		if got.OmittedImageCount != nil || (got.WorkCount != nil) != (availability == application.BackupWorkNamesAvailable) {
 			t.Fatal(got)
 		}
 		data, err := json.Marshal(got)

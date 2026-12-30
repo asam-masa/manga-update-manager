@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/asam-masa/manga-update-manager/internal/application"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 )
 
@@ -76,7 +77,7 @@ func backupResultDTO(id string, r *backupResultOverview) BackupResultDTO {
 	if r.OmittedImageCount != nil && *r.OmittedImageCount > 0 {
 		add("images_omitted", "一部の画像を除外しています。対象作品と理由を確認してください。")
 	}
-	if r.DetailError != nil || (r.WorkNamesState != backupWorkNamesAvailable && r.WorkNamesState != backupWorkNamesUnobserved) {
+	if r.DetailError != nil || (r.WorkNamesState != application.BackupWorkNamesAvailable && r.WorkNamesState != application.BackupWorkNamesUnobserved) {
 		add("work_names_unavailable", "対象作品名の詳細を取得できませんでした。除外件数と理由を確認してください。")
 	}
 	if r.Database.CleanupError != nil || (r.Save.Cleanup != nil && !r.Save.Cleanup.Absent) || errors.Is(r.Err, platform.ErrBackupTempRelease) || errors.Is(r.Err, platform.ErrBackupDirectoryRelease) {
