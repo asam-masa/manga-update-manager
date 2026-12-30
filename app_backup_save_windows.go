@@ -13,7 +13,11 @@ import (
 )
 
 type backupSaveFile interface {
-	backupPrepareFile
+	io.Writer
+	io.ReaderAt
+	Sync() error
+	Size() (int64, error)
+	VerifyIdentity() error
 	Path() string
 	PublishNoReplace(context.Context) (platform.BackupPublication, error)
 	Discard() (platform.BackupDiscardResult, error)

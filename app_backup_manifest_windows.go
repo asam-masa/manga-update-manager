@@ -6,29 +6,11 @@ import (
 	"time"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
-	"github.com/asam-masa/manga-update-manager/internal/platform"
-	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
 type backupManifestRunResult struct {
 	backupImagesRunResult
 	Manifest []byte
-}
-
-// prepareBackupManifest is internal preparation, not a saved backup. On return
-// the owned DB work has been cleaned up; no reader escapes for later ZIP use.
-func (a *App) prepareBackupManifest(ctx context.Context, createdAt time.Time, appVersion string) (backupManifestRunResult, error) {
-	return a.runBackupManifest(ctx, createdAt, appVersion,
-		func(ctx context.Context, root string) (application.BackupDatabaseWork, error) {
-			return platform.CreateBackupDatabaseWork(ctx, root)
-		}, storage.DatabaseCopyMigrations)
-}
-
-func (a *App) runBackupManifest(ctx context.Context, createdAt time.Time, appVersion string,
-	create func(context.Context, string) (application.BackupDatabaseWork, error),
-	load func(context.Context, string) ([]string, error),
-) (backupManifestRunResult, error) {
-	return a.useBackupManifest(ctx, createdAt, appVersion, create, load, func(context.Context, io.ReaderAt, string, []byte) error { return nil }, nil, nil, a.runBackupDatabaseFinalized)
 }
 
 // use borrows the copy synchronously, before DB checks, cleanup and finish.
