@@ -30,14 +30,15 @@ type BackupSaveResult struct {
 // publication is preserved; late cancellation never removes a published file.
 func SaveBackupArchive(ctx context.Context, file backupSaveFile, manifest []byte, open func(string) (io.ReadCloser, error)) (BackupSaveResult, error) {
 	_, err := PrepareBackupArchive(ctx, file, manifest, open)
-	return FinishBackupArchive(ctx, file, err)
+	return FinishBackupArchive(ctx, file, err, nil)
 }
 
 // FinishBackupArchive consumes the retained file after preparation and all source
 // rechecks/cleanup. A preparation error prevents publication but still requires
 // owned cleanup/release. The caller retains admission through this entire call.
 // Passing nil requires successful preparation of this same exclusively held file.
-func FinishBackupArchive(ctx context.Context, file backupSaveFile, preparationErr error) (BackupSaveResult, error) {
+func FinishBackupArchive(ctx context.Context, file backupSaveFile, preparationErr error, report BackupProgress) (BackupSaveResult, error) {
+	file = backupProgressFile{backupSaveFile: file, report: report}
 	r := BackupSaveResult{Publication: platform.BackupPublication{TemporaryPath: file.Path()}}
 	err := preparationErr
 	if err == nil {
@@ -57,4 +58,25 @@ func FinishBackupArchive(ctx context.Context, file backupSaveFile, preparationEr
 	// Refusal/delete-API failure returns ownership. Unknown (or an unrecognized
 	// future state) is preserved without Discard. Never retry native operations.
 	return r, errors.Join(err, file.Close())
+}
+
+// Report entry into output operations without changing their results or ownership.
+type backupProgressFile struct {
+	backupSaveFile
+	report BackupProgress
+}
+
+func (f backupProgressFile) PublishNoReplace(ctx context.Context) (platform.BackupPublication, error) {
+	f.report.Notify(BackupStagePublishing)
+	return f.backupSaveFile.PublishNoReplace(ctx)
+}
+
+func (f backupProgressFile) Discard() (platform.BackupDiscardResult, error) {
+	f.report.Notify(BackupStageCleanup)
+	return f.backupSaveFile.Discard()
+}
+
+func (f backupProgressFile) Close() error {
+	f.report.Notify(BackupStageCleanup)
+	return f.backupSaveFile.Close()
 }

@@ -80,7 +80,7 @@ func (a *App) runBackupSaveWithDatabase(ctx context.Context, destination string,
 				result.OutputCreationError = err
 				return err
 			}
-			file = backupProgressFile{backupSaveFile: created, report: report} // Creation failure never returns an owner.
+			file = created // Creation failure never returns an owner.
 			_, err = application.PrepareBackupArchiveOutput(ctx, file, func(dst io.Writer) error {
 				return application.WriteBackupArchiveWithOperations(ctx, dst, manifest, reader, root, records, &a.coverOperations)
 			})
@@ -90,7 +90,7 @@ func (a *App) runBackupSaveWithDatabase(ctx context.Context, destination string,
 			// reserved. Never publish after a source/cleanup/stop/cancellation error.
 			err := errors.Join(preparationErr, a.checkBackupState(ctx))
 			if file != nil {
-				result.Save, err = application.FinishBackupArchive(ctx, file, err)
+				result.Save, err = application.FinishBackupArchive(ctx, file, err, report)
 			}
 			result.OutputReleaseConfirmed = !errors.Is(err, platform.ErrBackupTempRelease) && !errors.Is(err, platform.ErrBackupDirectoryRelease)
 			return result.OutputReleaseConfirmed, err
@@ -100,26 +100,4 @@ func (a *App) runBackupSaveWithDatabase(ctx context.Context, destination string,
 			return detailErr
 		}, report, database)
 	return result, err
-}
-
-// Decorate the actual output entry points; never guess publication/cleanup from
-// the preparation result. All ownership, return values and errors pass through.
-type backupProgressFile struct {
-	backupSaveFile
-	report application.BackupProgress
-}
-
-func (f backupProgressFile) PublishNoReplace(ctx context.Context) (platform.BackupPublication, error) {
-	f.report.Notify(backupStagePublishing)
-	return f.backupSaveFile.PublishNoReplace(ctx)
-}
-
-func (f backupProgressFile) Discard() (platform.BackupDiscardResult, error) {
-	f.report.Notify(backupStageCleanup)
-	return f.backupSaveFile.Discard()
-}
-
-func (f backupProgressFile) Close() error {
-	f.report.Notify(backupStageCleanup)
-	return f.backupSaveFile.Close()
 }
