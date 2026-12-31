@@ -48,7 +48,7 @@ Goの構造体をコピーしても、スライスの元配列やポインター
 
 ## 概要と詳細でコピーする量を変える（#561）
 
-`app_backup_run_windows.go`の`overview`と、`app_backup_detail_api_windows.go`の`imagePage`・`workPage`へ読む。状況を繰り返し取得するだけなら、数万件のタイトルを毎回複製する必要はない。一方、ページのスライスをそのまま返すと保持結果の元配列を共有するため、返す50件だけは別の配列へ複製する。
+`app_backup_run_windows.go`の`overview`と、`app_backup_execution_api_windows.go`の`imagePage`・`workPage`へ読む。状況を繰り返し取得するだけなら、数万件のタイトルを毎回複製する必要はない。一方、ページのスライスをそのまま返すと保持結果の元配列を共有するため、返す50件だけは別の配列へ複製する。
 
 `WorkCount`のnilと、0を指すポインターを比べる。「作品名が未取得/利用不可」と「取得した結果が0件」を同じ数値へまとめると、情報の不足を空一覧のように表示してしまう。`TestBackupDetailAvailability`で、それぞれの意味を確認する。
 
