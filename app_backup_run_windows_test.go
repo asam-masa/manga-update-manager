@@ -345,3 +345,19 @@ func TestBackupProgressConcurrentObservation(t *testing.T) {
 	finish()
 	waitBackupRun(t, run.done)
 }
+
+func TestBackupRunRetainsUnavailableDetails(t *testing.T) {
+	var s backupRunState
+	cause := errors.Join(storage.ErrDatabaseCopyCoverWorks, storage.ErrDatabaseCopyRelease)
+	run, err := s.start(context.Background(), "synthetic.zip", func(context.Context, application.BackupExecutionID) (backupSaveRunResult, error) {
+		return backupSaveRunResult{Omissions: application.BackupOmissionObservation{Known: true, WorkNamesState: application.BackupWorkNamesUnavailable, DetailError: cause}}, cause
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitBackupRun(t, run.done)
+	got := s.snapshot().result
+	if got == nil || !errors.Is(got.err, storage.ErrDatabaseCopyRelease) || !got.save.Omissions.Known || got.save.Omissions.WorkNamesState != application.BackupWorkNamesUnavailable || got.save.Omissions.Works != nil || !errors.Is(got.save.Omissions.DetailError, cause) {
+		t.Fatal("unavailable details or release cause lost", got)
+	}
+}
