@@ -232,3 +232,33 @@ func TestAppDeleteWorkAdmissionThroughCleanupAndClose(t *testing.T) {
 	_, err = a.DeleteWork(other.ID, deleteSnapshot(other))
 	editCode(t, err, "database_unavailable")
 }
+
+func TestScheduledDateAPIDeleteSnapshot(t *testing.T) {
+	a := testApp(t, t.TempDir())
+	w, err := a.CreateWork(CreateWorkInput{URL: "https://example.com/delete-date", Title: "作品"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := deleteSnapshot(w)
+	date := "2026-10-30"
+	result, err := a.EditWork(w.ID, scheduleEditInput(w, &date))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DeleteWork(w.ID, old); errorCode(t, err) != "work_changed" {
+		t.Fatal(err)
+	}
+	stale := deleteSnapshot(result.Work)
+	date = "2026-11-01"
+	result, err = a.EditWork(w.ID, scheduleEditInput(result.Work, &date))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DeleteWork(w.ID, stale); errorCode(t, err) != "work_changed" {
+		t.Fatal(err)
+	}
+	deleted, err := a.DeleteWork(w.ID, deleteSnapshot(result.Work))
+	if err != nil || deleted.WorkID != w.ID {
+		t.Fatal(deleted, err)
+	}
+}
