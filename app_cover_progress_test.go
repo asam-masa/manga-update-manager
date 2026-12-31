@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
-	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -115,57 +113,6 @@ func TestBeforeCloseKeepsRunningCoverAPIAndDatabase(t *testing.T) {
 	}
 }
 
-func TestCoverProgressTimingIdentityAndCopies(t *testing.T) {
-	a := NewApp()
-	now := time.Now()
-	a.coverProgress.now = func() time.Time { return now }
-	id := strings.Repeat("a", 32)
-	notify, finish, ok := a.coverProgress.begin(id, 7, "select")
-	if !ok || len(a.LoadCoverProgress()) != 0 {
-		t.Fatal("unobserved request published")
-	}
-	notify(application.CoverProgressChoosing)
-	now = now.Add(time.Minute)
-	if got := a.LoadCoverProgress(); len(got) != 1 || got[0].Timed || got[0].ElapsedMilliseconds != 0 {
-		t.Fatal(got)
-	}
-	_, duplicateFinish, ok := a.coverProgress.begin(id, 8, "remove")
-	duplicateFinish()
-	if ok || len(a.LoadCoverProgress()) != 1 {
-		t.Fatal("duplicate replaced or retired first request")
-	}
-	notify(application.CoverProgressGenerating)
-	now = now.Add(1234 * time.Millisecond)
-	notify(application.CoverProgressReleasing)
-	got := a.LoadCoverProgress()
-	want := CoverProgressDTO{OperationID: id, WorkID: 7, Kind: "select", Stage: "releasing", Timed: true, ElapsedMilliseconds: 1234}
-	if len(got) != 1 || got[0] != want {
-		t.Fatal(got, want)
-	}
-	got[0].Stage = "caller mutation"
-	if a.LoadCoverProgress()[0] != want {
-		t.Fatal("mutable snapshot")
-	}
-	finish()
-	// A stale callback/finish may not change a reused ID's new entry.
-	other, otherFinish, ok := a.coverProgress.begin(id, 8, "remove")
-	if !ok {
-		t.Fatal("completed entry retained")
-	}
-	other(application.CoverProgressChecking)
-	now = now.Add(2 * time.Second)
-	notify(application.CoverProgressSaving)
-	finish()
-	if got := a.LoadCoverProgress(); len(got) != 1 || got[0].Stage != "checking" || got[0].ElapsedMilliseconds != 2000 {
-		t.Fatal(got)
-	}
-	otherFinish()
-	encoded, err := json.Marshal(a.LoadCoverProgress())
-	if err != nil || string(encoded) != "[]" {
-		t.Fatal(string(encoded), err)
-	}
-}
-
 func TestCoverProgressReadDoesNotWaitForAppLifetime(t *testing.T) {
 	a := NewApp()
 	a.mu.Lock()
@@ -173,8 +120,9 @@ func TestCoverProgressReadDoesNotWaitForAppLifetime(t *testing.T) {
 	go func() { done <- a.LoadCoverProgress() }()
 	select {
 	case got := <-done:
-		if len(got) != 0 {
-			t.Error(got)
+		encoded, err := json.Marshal(got)
+		if err != nil || string(encoded) != "[]" {
+			t.Error(string(encoded), err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("progress waited for App lifetime lock")
@@ -233,30 +181,5 @@ func TestCoverProgressAPICancelRejectAndLegacy(t *testing.T) {
 	removed, err := a.RemoveWorkCoverWithOperation(work.ID, strings.Repeat("b", 32))
 	if err != nil || removed.Work.ID != work.ID || len(a.LoadCoverProgress()) != 0 {
 		t.Fatal(removed, err)
-	}
-}
-
-func TestCoverProgressConcurrentReadAndFinish(t *testing.T) {
-	a := NewApp()
-	var wg sync.WaitGroup
-	for _, id := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			notify, finish, ok := a.coverProgress.begin(id, 1, "remove")
-			if !ok {
-				t.Error("independent ID rejected")
-				return
-			}
-			defer finish()
-			for range 100 {
-				notify(application.CoverProgressChecking)
-				_ = a.LoadCoverProgress()
-			}
-		}()
-	}
-	wg.Wait()
-	if !reflect.DeepEqual(a.LoadCoverProgress(), []CoverProgressDTO{}) {
-		t.Fatal(a.LoadCoverProgress())
 	}
 }

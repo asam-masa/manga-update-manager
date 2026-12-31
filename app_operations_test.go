@@ -398,7 +398,7 @@ func TestCoverEarlyErrorsReleaseAdmission(t *testing.T) {
 	}
 	a.covers = application.NewCoverImporter(a.store, &a.coverOperations, dir, func(context.Context) (string, error) { return "", io.EOF }, time.Now)
 	id := strings.Repeat("d", 32)
-	_, finish, ok := a.coverProgress.begin(id, w.ID, "select")
+	_, finish, ok := a.coverProgress.Begin(id, w.ID, "select")
 	if !ok {
 		t.Fatal("fixture")
 	}

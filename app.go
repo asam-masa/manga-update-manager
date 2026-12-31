@@ -36,7 +36,7 @@ type App struct {
 	coverOperations        application.CoverOperations
 	workOperations         application.WorkOperations
 	operationGate          application.OperationGate
-	coverProgress          coverProgressState
+	coverProgress          application.CoverProgressState
 	backupRuns             backupRunState
 	fileSelections         desktop.FileSelectionGate
 	chooseCover            func(context.Context) (string, error)
