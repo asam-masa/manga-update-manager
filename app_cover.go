@@ -27,6 +27,26 @@ type RemoveWorkCoverResult struct {
 	Warnings []CoverWarningDTO `json:"warnings"`
 }
 
+type CoverProgressDTO struct {
+	OperationID         string `json:"operationID"`
+	WorkID              int64  `json:"workID"`
+	Kind                string `json:"kind"`
+	Stage               string `json:"stage"`
+	Timed               bool   `json:"timed"`
+	ElapsedMilliseconds int64  `json:"elapsedMilliseconds"`
+}
+
+// LoadCoverProgress copies observations only. Absence is not a completion result.
+// It intentionally does not acquire App.mu or consult a DB/image operation.
+func (a *App) LoadCoverProgress() []CoverProgressDTO {
+	observations := a.coverProgress.Snapshot()
+	result := make([]CoverProgressDTO, len(observations))
+	for i, observation := range observations {
+		result[i] = CoverProgressDTO(observation)
+	}
+	return result
+}
+
 // Preserve the existing image API's closing code. Backup pauses use the same
 // common transport as the other APIs; they are not image safety stops.
 func (a *App) beginCoverOperation() (func(), error) {
@@ -45,6 +65,23 @@ func (a *App) RemoveWorkCover(workID int64) (RemoveWorkCoverResult, error) {
 	}
 	defer end()
 	return a.removeWorkCover(workID, nil)
+}
+
+func (a *App) RemoveWorkCoverWithOperation(workID int64, operationID string) (RemoveWorkCoverResult, error) {
+	end, err := a.beginCoverOperation()
+	if err != nil {
+		return RemoveWorkCoverResult{}, err
+	}
+	defer end()
+	if !validCoverOperationID(operationID) {
+		return RemoveWorkCoverResult{}, invalidCoverOperationID()
+	}
+	progress, finish, ok := a.coverProgress.Begin(operationID, workID, "remove")
+	if !ok {
+		return RemoveWorkCoverResult{}, coverAPIError(application.ErrCoverBusy)
+	}
+	defer finish()
+	return a.removeWorkCover(workID, progress)
 }
 
 // The public caller retains one normal ticket through this call and any
@@ -101,6 +138,18 @@ func (a *App) SelectWorkCoverWithOperation(workID int64, operationID string) (Se
 	}
 	defer finish()
 	return a.selectWorkCoverWithProgress(workID, func() { a.coverSelectionFinished(a.ctx, workID, operationID) }, progress)
+}
+
+func validCoverOperationID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func invalidCoverOperationID() error {
