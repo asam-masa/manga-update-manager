@@ -3,15 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
-	"github.com/asam-masa/manga-update-manager/internal/backup"
 	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
-	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
 type BackupStatusDTO struct {
@@ -229,11 +226,11 @@ type BackupOmittedWorksDTO struct {
 // boundary. No trimming, signs, leading zeros, exponents or implicit coercion.
 func parseBackupExecutionID(value string) (application.BackupExecutionID, error) {
 	if len(value) == 0 || len(value) > 20 {
-		return 0, errBackupDetailRequest
+		return 0, application.ErrBackupDetailRequest
 	}
 	id, err := strconv.ParseUint(value, 10, 64)
 	if err != nil || id == 0 || strconv.FormatUint(id, 10) != value {
-		return 0, errBackupDetailRequest
+		return 0, application.ErrBackupDetailRequest
 	}
 	return application.BackupExecutionID(id), nil
 }
@@ -292,70 +289,33 @@ func (a *App) GetBackupOmittedImageWorks(executionID, imageID string, page int) 
 
 func backupDetailAPIError(err error) error {
 	switch {
-	case errors.Is(err, errBackupDetailRequest):
+	case errors.Is(err, application.ErrBackupDetailRequest):
 		return &APIError{Code: "invalid_input", Message: "バックアップの実行IDとページ指定を確認してください。"}
 	case errors.Is(err, errBackupDetailStale):
 		return &APIError{Code: "backup_result_expired", Message: "対象のバックアップ結果は保持されていません。現在の状況を取得し直してください。"}
 	case errors.Is(err, errBackupDetailPending):
 		return &APIError{Code: "backup_result_pending", Message: "バックアップの処理が続いています。結果が確定してから確認してください。"}
-	case errors.Is(err, errBackupDetailUnobserved):
+	case errors.Is(err, application.ErrBackupDetailUnobserved):
 		return &APIError{Code: "backup_details_unobserved", Message: "この処理では除外画像や作品名の情報を確認できていません。結果の案内を確認してください。"}
-	case errors.Is(err, errBackupDetailUnavailable):
+	case errors.Is(err, application.ErrBackupDetailUnavailable):
 		return &APIError{Code: "backup_work_names_unavailable", Message: "対象作品名の詳細を取得できませんでした。結果の警告を確認してください。"}
-	case errors.Is(err, errBackupDetailImage):
+	case errors.Is(err, application.ErrBackupDetailImage):
 		return &APIError{Code: "backup_image_not_found", Message: "対象の除外画像が見つかりません。除外画像の一覧を取得し直してください。"}
 	default:
 		return &APIError{Code: "backup_details_failed", Message: "バックアップ情報を取得できませんでした。現在の状況を取得し直してください。"}
 	}
 }
 
-const backupDetailPageSize = 50
-
 var (
-	errBackupDetailRequest     = errors.New("invalid backup detail request")
-	errBackupDetailStale       = errors.New("backup detail execution expired")
-	errBackupDetailPending     = errors.New("backup result not yet retained")
-	errBackupDetailUnobserved  = errors.New("backup detail not observed")
-	errBackupDetailUnavailable = errors.New("backup work name details unavailable")
-	errBackupDetailImage       = errors.New("omitted backup image not found")
+	errBackupDetailStale   = errors.New("backup detail execution expired")
+	errBackupDetailPending = errors.New("backup result not yet retained")
 )
-
-type backupPageInfo struct {
-	ID                           application.BackupExecutionID
-	Page, PageSize, Pages, Total int
-}
-
-type backupImagePage struct {
-	backupPageInfo
-	Items []backup.OmittedImage
-}
-
-type backupWorkPage struct {
-	backupPageInfo
-	ImageID string
-	Items   []storage.CopyCoverWork
-}
-
-// Page validation precedes offset multiplication, including for huge integers.
-// An observed empty list has one empty page, numbered 1.
-func backupPage(id application.BackupExecutionID, page, total int) (backupPageInfo, int, int, error) {
-	pages := 1
-	if total > 0 {
-		pages = 1 + (total-1)/backupDetailPageSize
-	}
-	if page < 1 || page > pages {
-		return backupPageInfo{}, 0, 0, errBackupDetailRequest
-	}
-	first := (page - 1) * backupDetailPageSize
-	last := first + min(backupDetailPageSize, total-first)
-	return backupPageInfo{ID: id, Page: page, PageSize: backupDetailPageSize, Pages: pages, Total: total}, first, last, nil
-}
 
 // The captured result remains immutable if a new run starts after this read.
 // Every response carries its original ID; callers must not attach it to a new ID.
 func (s *backupRunState) detailSource(id application.BackupExecutionID) (*backupRunResult, error) {
 	if id == 0 {
-		return nil, errBackupDetailRequest
+		return nil, application.ErrBackupDetailRequest
 	}
 	header, stored := s.inspect()
 	if header.execution.ID != id {
@@ -365,64 +325,29 @@ func (s *backupRunState) detailSource(id application.BackupExecutionID) (*backup
 		return nil, errBackupDetailPending
 	}
 	if !stored.save.Omissions.Known {
-		return nil, errBackupDetailUnobserved
+		return nil, application.ErrBackupDetailUnobserved
 	}
 	return stored, nil
 }
 
-func (s *backupRunState) imagePage(id application.BackupExecutionID, page int) (backupImagePage, error) {
+func (s *backupRunState) imagePage(id application.BackupExecutionID, page int) (application.BackupImagePage, error) {
 	if page < 1 {
-		return backupImagePage{}, errBackupDetailRequest
+		return application.BackupImagePage{}, application.ErrBackupDetailRequest
 	}
 	stored, err := s.detailSource(id)
 	if err != nil {
-		return backupImagePage{}, err
+		return application.BackupImagePage{}, err
 	}
-	images := stored.save.Omissions.Images
-	info, first, last, err := backupPage(id, page, len(images))
-	if err != nil {
-		return backupImagePage{}, err
-	}
-	return backupImagePage{backupPageInfo: info, Items: append([]backup.OmittedImage{}, images[first:last]...)}, nil
+	return stored.save.Omissions.ImagePage(id, page)
 }
 
-func (s *backupRunState) workPage(id application.BackupExecutionID, imageID string, page int) (backupWorkPage, error) {
+func (s *backupRunState) workPage(id application.BackupExecutionID, imageID string, page int) (application.BackupWorkPage, error) {
 	if page < 1 || len(imageID) != 32 || strings.Trim(imageID, "0123456789abcdef") != "" {
-		return backupWorkPage{}, errBackupDetailRequest
+		return application.BackupWorkPage{}, application.ErrBackupDetailRequest
 	}
 	stored, err := s.detailSource(id)
 	if err != nil {
-		return backupWorkPage{}, err
+		return application.BackupWorkPage{}, err
 	}
-	omissions := stored.save.Omissions
-	if !slices.ContainsFunc(omissions.Images, func(image backup.OmittedImage) bool { return image.ID == imageID }) {
-		return backupWorkPage{}, errBackupDetailImage
-	}
-	if omissions.WorkNamesState == application.BackupWorkNamesUnobserved {
-		return backupWorkPage{}, errBackupDetailUnobserved
-	}
-	if omissions.WorkNamesState != application.BackupWorkNamesAvailable {
-		return backupWorkPage{}, errBackupDetailUnavailable
-	}
-	total := 0
-	for _, work := range omissions.Works {
-		if work.CoverID == imageID {
-			total++
-		}
-	}
-	info, first, last, err := backupPage(id, page, total)
-	if err != nil {
-		return backupWorkPage{}, err
-	}
-	items := make([]storage.CopyCoverWork, 0, last-first)
-	index := 0
-	for _, work := range omissions.Works {
-		if work.CoverID == imageID {
-			if index >= first && index < last {
-				items = append(items, work)
-			}
-			index++
-		}
-	}
-	return backupWorkPage{backupPageInfo: info, ImageID: imageID, Items: items}, nil
+	return stored.save.Omissions.WorkPage(id, imageID, page)
 }
