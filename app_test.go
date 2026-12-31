@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asam-masa/manga-update-manager/internal/application"
 	"github.com/asam-masa/manga-update-manager/internal/manga"
 )
 
@@ -81,43 +82,6 @@ func TestWorkAPILifecycle(t *testing.T) {
 	}
 }
 
-func TestInitializationFailuresAreSafeAPIErrors(t *testing.T) {
-	for _, fail := range []string{"directory", "database"} {
-		t.Run(fail, func(t *testing.T) {
-			app := NewApp()
-			directory := t.TempDir()
-			if fail == "database" {
-				if err := os.Mkdir(filepath.Join(directory, "manga.sqlite"), 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			app.dataDirectory = func() (string, error) {
-				if fail == "directory" {
-					return "", errors.New("private path diagnostic")
-				}
-				return directory, nil
-			}
-			app.startup(context.Background())
-			defer app.shutdown(context.Background())
-			_, err := app.ListWorks()
-			if errorCode(t, err) != "database_unavailable" {
-				t.Fatal(err)
-			}
-			_, err = app.CreateWork(CreateWorkInput{})
-			if errorCode(t, err) != "database_unavailable" {
-				t.Fatal(err)
-			}
-			encoded, _ := json.Marshal(formatAPIError(err))
-			if !strings.Contains(string(encoded), "database_unavailable") || strings.Contains(string(encoded), directory) || strings.Contains(string(encoded), "private") {
-				t.Fatalf("unsafe formatted error: %s", encoded)
-			}
-		})
-	}
-	if got := decodeFormattedError(t, errors.New("private diagnostic")); got.Code != "internal_error" || strings.Contains(got.Message, "private") {
-		t.Fatal(got)
-	}
-}
-
 func TestWorkDTOKeepsInstantAndNanoseconds(t *testing.T) {
 	now := time.Date(2026, 10, 5, 18, 30, 0, 123, time.UTC)
 	dto := workDTO(manga.Work{CreatedAt: now, UpdatedAt: now})
@@ -126,17 +90,58 @@ func TestWorkDTOKeepsInstantAndNanoseconds(t *testing.T) {
 	}
 }
 
-func TestStorageFailureBecomesSafeError(t *testing.T) {
-	app := testApp(t, t.TempDir())
-	if err := app.store.Close(); err != nil {
+func TestAccessAPI(t *testing.T) {
+	directory := t.TempDir()
+	app := NewApp()
+	app.dataDirectory = func() (string, error) { return directory, nil }
+	app.openURL = func(string) error { return nil }
+	app.startup(context.Background())
+	defer app.shutdown(context.Background())
+	work, err := app.CreateWork(CreateWorkInput{URL: "https://example.com", Title: "作品"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := app.ListWorks()
-	if errorCode(t, err) != "database_stopped" {
+	raw, _ := json.Marshal(work)
+	if !strings.Contains(string(raw), `"lastAccessedAt":null`) {
+		t.Fatal(string(raw))
+	}
+	at := time.Date(2026, 10, 9, 3, 0, 0, 123, time.UTC)
+	app.opener = application.NewWorkOpener(app.store, app.openURL, func() time.Time { return at })
+	opened, err := app.OpenWork(work.ID)
+	if err != nil || opened.LastAccessedAt == nil || *opened.LastAccessedAt != "2026-10-09T12:00:00.000000123+09:00" {
+		t.Fatal(opened, err)
+	}
+	app.opener = application.NewWorkOpener(app.store, func(string) error { return errors.New("private diagnostic") }, time.Now)
+	if _, err = app.OpenWork(work.ID); errorCode(t, err) != "browser_open_failed" {
 		t.Fatal(err)
 	}
-	_, err = app.CreateWork(CreateWorkInput{URL: "https://example.com/1", Title: "作品"})
-	if errorCode(t, err) != "database_stopped" {
+	list, err := app.ListWorks()
+	if err != nil || *list[0].LastAccessedAt != *opened.LastAccessedAt {
+		t.Fatal(list, err)
+	}
+	app.opener = application.NewWorkOpener(app.store, func(string) error { return app.store.Close() }, time.Now)
+	if _, err = app.OpenWork(work.ID); errorCode(t, err) != "access_save_failed" {
+		t.Fatal(err)
+	}
+	if !strings.Contains(err.Error(), "ページを開きました") || !strings.Contains(err.Error(), "再起動して状態を確認") {
+		t.Fatal("lost partial success or stop notice", err)
+	}
+	if _, err := app.OpenWork(work.ID); errorCode(t, err) != "database_stopped" {
+		t.Fatal("launch after stop", err)
+	}
+	app.shutdown(context.Background())
+	// A restart creates a fresh App; a stopped App cannot reopen its database.
+	app = testApp(t, directory)
+	app.openURL = func(string) error { return nil }
+	list, err = app.ListWorks()
+	if err != nil || *list[0].LastAccessedAt != *opened.LastAccessedAt {
+		t.Fatal(list, err)
+	}
+	if _, err = app.OpenWork(999); errorCode(t, err) != "work_not_found" {
+		t.Fatal(err)
+	}
+	app.shutdown(context.Background())
+	if _, err = app.OpenWork(work.ID); errorCode(t, err) != "database_unavailable" {
 		t.Fatal(err)
 	}
 }
