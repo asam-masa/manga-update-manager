@@ -28,6 +28,13 @@ type BackupOmissionObservation struct {
 	DetailError    error // Immutable internal cause, not a public DTO.
 }
 
+// Clone copies the observed lists while retaining the immutable diagnostic cause.
+func (o BackupOmissionObservation) Clone() BackupOmissionObservation {
+	o.Images = slices.Clone(o.Images)
+	o.Works = slices.Clone(o.Works)
+	return o
+}
+
 // ObserveBackupOmissions reads details for images excluded from a validated backup.
 // The caller retains admission and the same validated copy/parents throughout.
 // The manifest is already validated and belongs to that copy. Only a detail-read
