@@ -611,7 +611,7 @@ func TestBackupAPIDetailAvailability(t *testing.T) {
 	if _, err := a.GetBackupOmittedImages(id, 1); errorCode(t, err) != "backup_details_unobserved" {
 		t.Fatal(err)
 	}
-	for _, cause := range []error{errBackupDetailRequest, errBackupDetailStale, errBackupDetailPending, errBackupDetailUnobserved, errBackupDetailUnavailable, errBackupDetailImage, errors.New("unknown")} {
+	for _, cause := range []error{application.ErrBackupDetailRequest, errBackupDetailStale, errBackupDetailPending, application.ErrBackupDetailUnobserved, application.ErrBackupDetailUnavailable, application.ErrBackupDetailImage, errors.New("unknown")} {
 		err := backupDetailAPIError(errors.Join(cause, errors.New("private-diagnostic")))
 		wire, _ := formatAPIError(err).(string)
 		if strings.Contains(wire, "private-diagnostic") {
@@ -680,7 +680,7 @@ func TestBackupDetailPageBoundaries(t *testing.T) {
 				t.Fatal(seenImages, seenWorks, count)
 			}
 			for _, page := range []int{-1, 0, pages + 1, int(^uint(0) >> 1)} {
-				if _, err := s.imagePage(id, page); !errors.Is(err, errBackupDetailRequest) {
+				if _, err := s.imagePage(id, page); !errors.Is(err, application.ErrBackupDetailRequest) {
 					t.Fatal(page, err)
 				}
 			}
@@ -700,9 +700,9 @@ func TestBackupDetailAvailability(t *testing.T) {
 			t.Fatal(view)
 		}
 		page, err := s.workPage(id, r.Omissions.Images[0].ID, 1)
-		want := errBackupDetailUnobserved
+		want := application.ErrBackupDetailUnobserved
 		if state == application.BackupWorkNamesUnavailable {
-			want = errBackupDetailUnavailable
+			want = application.ErrBackupDetailUnavailable
 		}
 		if state == application.BackupWorkNamesAvailable {
 			if err != nil || page.Items == nil || page.Total != 0 || *view.result.WorkCount != 0 {
@@ -719,7 +719,7 @@ func TestBackupDetailAvailability(t *testing.T) {
 	if got := s.overview(); got.result.OmittedImageCount != nil || got.result.WorkCount != nil {
 		t.Fatal("unobserved count became zero", got)
 	}
-	if _, err := s.imagePage(id, 1); !errors.Is(err, errBackupDetailUnobserved) {
+	if _, err := s.imagePage(id, 1); !errors.Is(err, application.ErrBackupDetailUnobserved) {
 		t.Fatal(err)
 	}
 }
@@ -750,14 +750,14 @@ func TestBackupDetailsLargeAndOwned(t *testing.T) {
 		t.Fatal("observable view aliased retained result")
 	}
 	for _, imageID := range []string{"", "bad", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"} {
-		if _, err := s.workPage(id, imageID, 1); !errors.Is(err, errBackupDetailRequest) {
+		if _, err := s.workPage(id, imageID, 1); !errors.Is(err, application.ErrBackupDetailRequest) {
 			t.Fatal(imageID, err)
 		}
 	}
-	if _, err := s.workPage(id, fmt.Sprintf("%032x", 10_001), 1); !errors.Is(err, errBackupDetailImage) {
+	if _, err := s.workPage(id, fmt.Sprintf("%032x", 10_001), 1); !errors.Is(err, application.ErrBackupDetailImage) {
 		t.Fatal(err)
 	}
-	if _, err := s.imagePage(0, 1); !errors.Is(err, errBackupDetailRequest) {
+	if _, err := s.imagePage(0, 1); !errors.Is(err, application.ErrBackupDetailRequest) {
 		t.Fatal(err)
 	}
 }
