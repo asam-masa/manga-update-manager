@@ -382,3 +382,24 @@ func (a *App) runBackupPrepare(ctx context.Context, file backupPrepareFile, crea
 			return err
 		}, nil)
 }
+
+func TestAppBackupOmissionsSurviveLaterMetadataFailure(t *testing.T) {
+	a, _ := backupArchiveApp(t)
+	var observation application.BackupOmissionObservation
+	r, err := a.useBackupArchiveObserved(context.Background(), time.Now(), "synthetic",
+		func(ctx context.Context, root string) (application.BackupDatabaseWork, error) {
+			return platform.CreateBackupDatabaseWork(ctx, root)
+		}, func(context.Context, string) ([]storage.ManagedCover, error) {
+			return nil, storage.ErrDatabaseCopyRelease
+		}, func(context.Context, []byte, io.ReaderAt, string, []storage.ManagedCover) error {
+			t.Fatal("archive used after SQL release failure")
+			return nil
+		}, nil, func(ctx context.Context, path string, manifest []byte) error {
+			var err error
+			observation, err = application.ObserveBackupOmissions(ctx, path, manifest, storage.DatabaseCopyCoverWorks, a.checkBackupState)
+			return err
+		}, nil, a.runBackupDatabaseFinalized)
+	if !errors.Is(err, storage.ErrDatabaseCopyRelease) || !errors.Is(r.FinishError, errBackupReleaseUnverified) || r.Manifest != nil || r.Covers.Images != nil || !observation.Known || observation.WorkNamesState != application.BackupWorkNamesAvailable {
+		t.Fatal("confirmed observation lost with prepared artifacts", r, observation, err)
+	}
+}
