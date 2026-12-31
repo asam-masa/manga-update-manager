@@ -95,7 +95,7 @@ func (a *App) SelectWorkCoverWithOperation(workID int64, operationID string) (Se
 	if !validCoverOperationID(operationID) {
 		return SelectWorkCoverResult{}, invalidCoverOperationID()
 	}
-	progress, finish, ok := a.coverProgress.begin(operationID, workID, "select")
+	progress, finish, ok := a.coverProgress.Begin(operationID, workID, "select")
 	if !ok {
 		return SelectWorkCoverResult{}, coverAPIError(application.ErrCoverBusy)
 	}
@@ -292,7 +292,7 @@ func (a *App) LoadCoverWarnings() ([]CoverWarningDTO, error) {
 		}
 		// sync.Once owns this reserved non-client ID; an unexpected duplicate
 		// must not block the actual cleanup or retire somebody else's record.
-		progress, finish, _ := a.coverProgress.begin("startup-cleanup", 0, "cleanup")
+		progress, finish, _ := a.coverProgress.Begin("startup-cleanup", 0, "cleanup")
 		defer finish()
 		codes, err := a.covers.CleanupWithProgress(a.ctx, a.coverCleanupTicket, progress)
 		for _, code := range codes {
