@@ -462,3 +462,38 @@ func TestCoverAPIImageOnlyStopKeepsDatabaseUsable(t *testing.T) {
 		t.Fatal(string(encoded), err)
 	}
 }
+
+func TestAppWorkReservationReleaseAndImageOnlyStop(t *testing.T) {
+	directory := t.TempDir()
+	a := testApp(t, directory)
+	if _, err := a.LoadCoverWarnings(); err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.CreateWork(CreateWorkInput{URL: "https://example.com/failure", Title: "Failure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.covers = application.NewCoverImporter(a.store, &a.coverOperations, directory, func(context.Context) (string, error) {
+		return "", errors.New("synthetic selection failure")
+	}, time.Now)
+	if _, err := a.SelectWorkCover(w.ID); err == nil {
+		t.Fatal("expected failure")
+	}
+	end, err := a.workOperations.BeginEdit(w.ID)
+	if err != nil {
+		t.Fatal("failure leaked reservation", err)
+	}
+	end()
+	a.coverOperations.Stop()
+	if _, err := a.SelectWorkCover(w.ID); errorCode(t, err) != "cover_unavailable" {
+		t.Fatal(err)
+	}
+	end, err = a.workOperations.BeginEdit(w.ID)
+	if err != nil {
+		t.Fatal("image-only stop disabled work admission", err)
+	}
+	end()
+	if _, err := a.ListWorks(); err != nil {
+		t.Fatal("image-only stop disabled DB", err)
+	}
+}
