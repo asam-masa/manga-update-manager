@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,5 +134,57 @@ func TestAPIErrorTransportKeepsSafeFields(t *testing.T) {
 		if got.Code != "internal_error" || strings.Contains(got.Message, "private") {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestInitializationFailuresAreSafeAPIErrors(t *testing.T) {
+	for _, fail := range []string{"directory", "database"} {
+		t.Run(fail, func(t *testing.T) {
+			app := NewApp()
+			directory := t.TempDir()
+			if fail == "database" {
+				if err := os.Mkdir(filepath.Join(directory, "manga.sqlite"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app.dataDirectory = func() (string, error) {
+				if fail == "directory" {
+					return "", errors.New("private path diagnostic")
+				}
+				return directory, nil
+			}
+			app.startup(context.Background())
+			defer app.shutdown(context.Background())
+			_, err := app.ListWorks()
+			if errorCode(t, err) != "database_unavailable" {
+				t.Fatal(err)
+			}
+			_, err = app.CreateWork(CreateWorkInput{})
+			if errorCode(t, err) != "database_unavailable" {
+				t.Fatal(err)
+			}
+			encoded, _ := json.Marshal(formatAPIError(err))
+			if !strings.Contains(string(encoded), "database_unavailable") || strings.Contains(string(encoded), directory) || strings.Contains(string(encoded), "private") {
+				t.Fatalf("unsafe formatted error: %s", encoded)
+			}
+		})
+	}
+	if got := decodeFormattedError(t, errors.New("private diagnostic")); got.Code != "internal_error" || strings.Contains(got.Message, "private") {
+		t.Fatal(got)
+	}
+}
+
+func TestStorageFailureBecomesSafeError(t *testing.T) {
+	app := testApp(t, t.TempDir())
+	if err := app.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := app.ListWorks()
+	if errorCode(t, err) != "database_stopped" {
+		t.Fatal(err)
+	}
+	_, err = app.CreateWork(CreateWorkInput{URL: "https://example.com/1", Title: "作品"})
+	if errorCode(t, err) != "database_stopped" {
+		t.Fatal(err)
 	}
 }
