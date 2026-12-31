@@ -308,3 +308,37 @@ func TestScheduledDateStoredErrorIsNotInputError(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAppEditAdmissionClosePolicy(t *testing.T) {
+	a := testApp(t, t.TempDir())
+	notices := 0
+	a.workBusyNotice = func(context.Context) { notices++ }
+	end, err := a.workOperations.BeginEdit(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.beforeClose(context.Background()) || notices != 1 {
+		t.Fatal("edit close not rejected", notices)
+	}
+	if a.coverCleanupPhase.Load() != 0 {
+		t.Fatal("refused close discarded pending cleanup")
+	}
+	other, err := a.workOperations.Begin(2)
+	if err != nil {
+		t.Fatal("refusal closed gate", err)
+	}
+	other()
+	end()
+	if a.beforeClose(context.Background()) {
+		t.Fatal("close rejected after result")
+	}
+	if _, err := a.workOperations.Begin(1); !errors.Is(err, application.ErrWorkClosing) {
+		t.Fatal(err)
+	}
+	if _, err := a.OpenWork(1); errorCode(t, err) != "database_unavailable" {
+		t.Fatal(err)
+	}
+	if _, err := a.SelectWorkCover(1); errorCode(t, err) != "cover_unavailable" {
+		t.Fatal(err)
+	}
+}
