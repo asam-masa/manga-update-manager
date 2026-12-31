@@ -22,6 +22,15 @@ type BackupSaveResult struct {
 	Cleanup     *platform.BackupDiscardResult
 }
 
+// Clone copies the cleanup observation when an output discard was attempted.
+func (r BackupSaveResult) Clone() BackupSaveResult {
+	if r.Cleanup != nil {
+		cleanup := *r.Cleanup
+		r.Cleanup = &cleanup
+	}
+	return r
+}
+
 // SaveBackupArchive consumes exclusive ownership of a newly created, empty
 // retained file. It prepares then publishes once and attempts all necessary
 // releases before returning. The caller must not concurrently use or reuse it.
