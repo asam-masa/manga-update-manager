@@ -237,51 +237,6 @@ func coverAPIError(err error) error {
 	return &APIError{Code: "cover_import_failed", Message: "画像を取り込めませんでした。未完了の画像や管理記録が残っている場合があります。保存先を確認してください。"}
 }
 
-func (a *App) beforeClose(ctx context.Context) bool {
-	a.mu.RLock()
-	// No cleanup has begun yet: closing can discard the pending startup ticket.
-	// Once claimed, normal close must not cancel or wait out the running cleanup.
-	var done <-chan struct{}
-	normalDone, err := a.operationGate.RequestClose(func() error {
-		if a.backupRuns.busy() {
-			return application.ErrBackupBusy
-		}
-		var closeErr error
-		done, closeErr = a.workOperations.RequestClose(func() (<-chan struct{}, error) {
-			if a.coverCleanupTicket != nil && a.coverCleanupPhase.CompareAndSwap(0, 2) {
-				_ = a.coverCleanupTicket.End()
-			}
-			return a.coverOperations.RequestClose()
-		})
-		return closeErr
-	})
-	a.mu.RUnlock()
-	if err != nil {
-		if errors.Is(err, application.ErrOperationsClosing) {
-			return true // The first close decision owns both drain waits.
-		} else if errors.Is(err, application.ErrBackupBusy) {
-			// Do not stack a message dialog over a native file picker. Reserve
-			// the same gate through the notice, so a picker cannot race it open.
-			_, _ = a.fileSelections.Choose(ctx, func(ctx context.Context) (string, error) {
-				a.backupBusyNotice(ctx)
-				return "", nil
-			})
-		} else if errors.Is(err, application.ErrWorkDeleting) {
-			a.deleteBusyNotice(ctx)
-		} else if errors.Is(err, application.ErrTagBusy) {
-			a.tagBusyNotice(ctx)
-		} else if errors.Is(err, application.ErrWorkBusy) {
-			a.workBusyNotice(ctx)
-		} else {
-			a.coverBusyNotice(ctx)
-		}
-		return true
-	}
-	<-normalDone
-	<-done
-	return false
-}
-
 // The frontend calls this after an initial paint opportunity. Repeated calls join
 // one execution and return copies of retained warnings, never retry deletion.
 func (a *App) LoadCoverWarnings() ([]CoverWarningDTO, error) {
