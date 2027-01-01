@@ -13,7 +13,6 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/platform"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type BackupStartDTO struct {
@@ -26,7 +25,7 @@ type BackupStartDTO struct {
 func (a *App) SelectAndStartBackup() (BackupStartDTO, error) {
 	choose := a.chooseBackup
 	if choose == nil {
-		choose = chooseBackupDestination
+		choose = desktop.ChooseBackupDestination
 	}
 	return a.selectAndStartBackup(choose, time.Now(), backupBuildVersion())
 }
@@ -51,13 +50,6 @@ func (a *App) selectAndStartBackup(choose func(context.Context, string) (string,
 
 func backupDefaultFilename(at time.Time) string {
 	return "manga-update-manager-" + platform.InJapan(at).Format("20060102-150405") + ".zip"
-}
-
-func chooseBackupDestination(ctx context.Context, name string) (string, error) {
-	return runtime.SaveFileDialog(ctx, runtime.SaveDialogOptions{
-		Title: "バックアップの保存先（既存ファイルには保存できません）", DefaultFilename: name,
-		Filters: []runtime.FileFilter{{DisplayName: "バックアップ（ZIP）", Pattern: "*.zip"}},
-	})
 }
 
 func backupBuildVersion() string {

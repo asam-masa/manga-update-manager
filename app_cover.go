@@ -109,10 +109,6 @@ func (a *App) removeWorkCover(workID int64, progress application.CoverProgress) 
 	return RemoveWorkCoverResult{Work: workDTO(*result.Work), Warnings: coverWarnings(result.Warnings, "画像を解除しましたが、")}, nil
 }
 
-func chooseCover(ctx context.Context) (string, error) {
-	return runtime.OpenFileDialog(ctx, runtime.OpenDialogOptions{Title: "作品の画像を選択", Filters: []runtime.FileFilter{{DisplayName: "画像（JPEG・PNG・WebP）", Pattern: "*.jpg;*.jpeg;*.png;*.webp"}}})
-}
-
 func (a *App) SelectWorkCover(workID int64) (SelectWorkCoverResult, error) {
 	end, err := a.beginCoverOperation()
 	if err != nil {
