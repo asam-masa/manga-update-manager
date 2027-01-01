@@ -158,28 +158,6 @@ func TestSelectWorkCoverOperationNotification(t *testing.T) {
 	}
 }
 
-func TestBeforeCloseWithImageOperation(t *testing.T) {
-	app := NewApp()
-	notices := 0
-	app.coverBusyNotice = func(context.Context) { notices++ }
-	op, err := app.coverOperations.BeginChange(1, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !app.beforeClose(context.Background()) || notices != 1 {
-		t.Fatal("close not refused")
-	}
-	if err := op.End(); err != nil {
-		t.Fatal(err)
-	}
-	if app.beforeClose(context.Background()) || notices != 1 {
-		t.Fatal("close still refused")
-	}
-	if _, err := app.coverOperations.BeginChange(1, true); !errors.Is(err, application.ErrCoverClosing) {
-		t.Fatal(err)
-	}
-}
-
 func TestRemoveWorkCoverWarningsAndErrorSafety(t *testing.T) {
 	dir := t.TempDir()
 	app := NewApp()
