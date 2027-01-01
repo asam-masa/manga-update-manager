@@ -69,7 +69,7 @@ type App struct {
 
 // NewApp creates the Wails application boundary.
 func NewApp() *App {
-	return &App{dataDirectory: platform.DataDirectory, openURL: platform.OpenURL, chooseCover: desktop.ChooseCover, coverSelectionFinished: emitCoverSelectionFinished, coverBusyNotice: coverBusyNotice, workBusyNotice: workBusyNotice, deleteBusyNotice: deleteBusyNotice, tagBusyNotice: tagBusyNotice, backupBusyNotice: backupBusyNotice, startupFinished: make(chan struct{})}
+	return &App{dataDirectory: platform.DataDirectory, openURL: platform.OpenURL, chooseCover: desktop.ChooseCover, coverSelectionFinished: desktop.EmitCoverSelectionFinished, coverBusyNotice: desktop.CoverBusyNotice, workBusyNotice: desktop.WorkBusyNotice, deleteBusyNotice: desktop.DeleteBusyNotice, tagBusyNotice: desktop.TagBusyNotice, backupBusyNotice: desktop.BackupBusyNotice, startupFinished: make(chan struct{})}
 }
 
 // Status confirms that the frontend can call the Go boundary.
