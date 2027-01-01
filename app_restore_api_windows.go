@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/asam-masa/manga-update-manager/internal/application"
+	"github.com/asam-masa/manga-update-manager/internal/desktop"
 	"github.com/asam-masa/manga-update-manager/internal/storage"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type RestoreSelectionDTO struct {
@@ -96,14 +96,7 @@ type restoreSelectionPreview struct {
 
 // selectRestoreArchive returns a zero preview on selection cancellation.
 func (a *App) selectRestoreArchive(ctx context.Context) (restoreSelectionPreview, error) {
-	return a.selectRestoreArchiveUsing(ctx, chooseRestoreArchive, application.InspectRestoreArchive)
-}
-
-func chooseRestoreArchive(ctx context.Context) (string, error) {
-	return runtime.OpenFileDialog(ctx, runtime.OpenDialogOptions{
-		Title:   "復元するバックアップを選択",
-		Filters: []runtime.FileFilter{{DisplayName: "バックアップZIP", Pattern: "*.zip"}},
-	})
+	return a.selectRestoreArchiveUsing(ctx, desktop.ChooseRestoreArchive, application.InspectRestoreArchive)
 }
 
 func (a *App) selectRestoreArchiveUsing(ctx context.Context, choose func(context.Context) (string, error),
