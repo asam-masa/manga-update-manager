@@ -464,3 +464,35 @@ func TestManagedPublicationCancelRace(t *testing.T) {
 		}
 	}
 }
+
+// startBackupRun is internal and accepts only an approved destination. The
+// worker borrows admission, owns its resources, and must return after cleanup.
+// released reports all worker-owned releases, never merely err == nil. App
+// combines it with existing DB/image stop checks before resuming normal work.
+// startBackupSave supplies the real save worker. Native selection/Wails remain
+// separate from this internal approved-destination entry.
+func (a *App) startBackupRun(destination string,
+	work func(context.Context, application.BackupExecutionID) (result backupSaveRunResult, released bool, err error),
+) (backupRun, error) {
+	if work == nil {
+		return backupRun{}, errBackupWorkerRequired
+	}
+	a.mu.RLock()
+	ctx := a.ctx
+	ready := !a.stopped && ctx != nil && a.store != nil && a.covers != nil
+	a.mu.RUnlock()
+	if !ready {
+		return backupRun{}, unavailableError()
+	}
+	op, err := a.operationGate.ReserveBackup(ctx)
+	if err != nil {
+		return backupRun{}, err
+	}
+	return a.startReservedBackupRun(ctx, op, destination, work)
+}
+
+// startBackupSave accepts only a Go-approved destination. The public picker/API
+// remains separate; this worker uses the application's lifetime and reservation.
+func (a *App) startBackupSave(destination string, createdAt time.Time, version string) (backupRun, error) {
+	return a.startBackupRun(destination, a.backupSaveWorker(destination, createdAt, version))
+}
