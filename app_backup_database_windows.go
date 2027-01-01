@@ -20,19 +20,6 @@ type backupDatabaseRunResult struct {
 	RetrySafetyConfirmed bool
 }
 
-// useBackupDatabase holds admission through creation, synchronous reading, cleanup
-// and finish. The reader must not escape use; publication belongs to a later step.
-// No public Wails API exposes this internal path.
-func (a *App) useBackupDatabase(ctx context.Context, use func(context.Context, io.ReaderAt, int64) error) (backupDatabaseRunResult, error) {
-	return a.runBackupDatabase(ctx, use, func(ctx context.Context, directory string) (application.BackupDatabaseWork, error) {
-		return platform.CreateBackupDatabaseWork(ctx, directory)
-	})
-}
-
-func (a *App) runBackupDatabase(ctx context.Context, use func(context.Context, io.ReaderAt, int64) error, create func(context.Context, string) (application.BackupDatabaseWork, error)) (result backupDatabaseRunResult, err error) {
-	return a.runBackupDatabaseFinalized(ctx, use, create, nil, nil)
-}
-
 // finalize runs after all DB rechecks/cleanup, before releasing admission. It
 // must preserve the incoming error and report release of its own output handles.
 type backupDatabaseFinalizer func(error) (bool, error)
