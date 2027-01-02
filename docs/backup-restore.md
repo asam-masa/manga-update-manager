@@ -85,6 +85,8 @@ Windowsの非公開`selectBackupRun`は、終了・二重バックアップを�
 
 現在、`startBackupSave` と `startBackupRun` は `app_backup_start_windows_test.go` にあるテスト専用の入口です。製品では `SelectAndStartBackup` が保存先選択後の予約を `startReservedBackupRun` に渡します。
 
+同期入口の`runBackupSaveObserved`と、その予約を管理する`runBackupDatabaseFinalized`も、それぞれ`app_backup_save_windows_test.go`と`app_backup_database_windows_test.go`にある。製品の保存は管理実行から`runReservedBackupDatabase`に予約を貸し出す。
+
 管理実行の出力ファイルには`backupExecutionFile`を挟み、DB再確認・片付けとZIP検証を終えた実際の`PublishNoReplace`呼出し直前に、当該IDの公開開始を一度だけ確定する。取消受付が先なら未公開として所有ファイルを片付け、下位の公開処理を呼ばない。公開開始が先なら取消不可とし、確定済みファイルを遅い取消で削除しない。公開判断のロック中にI/Oを行わず、段階通知だけを公開許可とは扱わない。
 
 進捗・完了結果と除外観測を同じ実行IDに保持する。公開結果不明ではファイルを保全してバックアップ再実行を拒否する。全資源の解放が確認できた場合の通常操作は既存条件で再開し、DB/SQL・出力の解放未確認や既存の停止状態があれば通常操作も停止する。結果不明と資源解放未確認を同じ観測に置き換えない。

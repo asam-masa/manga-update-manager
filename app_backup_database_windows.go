@@ -30,29 +30,6 @@ type backupDatabaseRunner func(context.Context, func(context.Context, io.ReaderA
 	func(context.Context, string) (application.BackupDatabaseWork, error), backupDatabaseFinalizer, application.BackupProgress,
 ) (backupDatabaseRunResult, error)
 
-func (a *App) runBackupDatabaseFinalized(ctx context.Context, use func(context.Context, io.ReaderAt, int64) error,
-	create func(context.Context, string) (application.BackupDatabaseWork, error), finalize backupDatabaseFinalizer, report application.BackupProgress,
-) (result backupDatabaseRunResult, err error) {
-	var op *application.BackupOperation
-	report.Notify(backupStageWaiting)
-	op, result.Warnings, err = a.beginBackup(ctx)
-	if err != nil {
-		return result, err
-	}
-	// Only this outer owner may finish admission. Fail closed if the borrowed
-	// worker does not return its release observation (for example on panic).
-	released := false
-	defer func() {
-		result.FinishError = a.finishBackup(op, released)
-		result.RetrySafetyConfirmed = result.FinishError == nil
-		err = errors.Join(err, result.FinishError, ctx.Err())
-	}()
-	warnings := result.Warnings
-	result, released, err = a.runReservedBackupDatabase(ctx, use, create, finalize, report)
-	result.Warnings = warnings
-	return result, err
-}
-
 // runReservedBackupDatabase borrows already prepared, paused admission from its
 // caller. It never reserves, ends or resumes admission. The caller must retain
 // the reservation through this return and finish using the release observation,
