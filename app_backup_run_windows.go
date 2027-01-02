@@ -26,10 +26,9 @@ type backupRunResult struct {
 	err  error // Internal immutable diagnostic; not a public DTO.
 }
 
-type backupRunSnapshot struct {
+type backupRunHeader struct {
 	execution   application.BackupExecutionSnapshot
 	destination string
-	result      *backupRunResult // Nil while running, including cancellation cleanup.
 	progress    backupRunProgress
 }
 
@@ -103,14 +102,6 @@ func (s *backupRunState) finish(id application.BackupExecutionID, result backupS
 	}
 }
 
-func (s *backupRunState) snapshot() backupRunSnapshot {
-	view, stored := s.inspect()
-	if stored != nil {
-		view.result = &backupRunResult{save: cloneBackupSaveRunResult(stored.save), err: stored.err}
-	}
-	return view
-}
-
 // Internal views only. Raw causes are immutable diagnostics, not public DTOs.
 // Counts are nil when unknown; a pointer to zero is an observed empty result.
 type backupResultOverview struct {
@@ -161,14 +152,14 @@ func (s *backupRunState) overview() backupRunOverview {
 
 // inspect captures one generation without cloning its potentially large result.
 // stored is a private immutable borrow: never expose it in an observable view.
-func (s *backupRunState) inspect() (backupRunSnapshot, *backupRunResult) {
+func (s *backupRunState) inspect() (backupRunHeader, *backupRunResult) {
 	now := s.clockNow()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return backupRunSnapshot{}, nil
+		return backupRunHeader{}, nil
 	}
-	view := backupRunSnapshot{execution: s.executions.Snapshot(), destination: s.destination}
+	view := backupRunHeader{execution: s.executions.Snapshot(), destination: s.destination}
 	if view.execution.ID != 0 {
 		view.progress = backupRunProgress{Stage: s.stage, Elapsed: s.elapsed}
 		if view.execution.State != application.BackupExecutionFinished {

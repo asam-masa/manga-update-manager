@@ -15,6 +15,20 @@ import (
 	"github.com/asam-masa/manga-update-manager/internal/storage"
 )
 
+type backupRunSnapshot struct {
+	backupRunHeader
+	result *backupRunResult // Nil while running, including cancellation cleanup.
+}
+
+func (s *backupRunState) snapshot() backupRunSnapshot {
+	header, stored := s.inspect()
+	view := backupRunSnapshot{backupRunHeader: header}
+	if stored != nil {
+		view.result = &backupRunResult{save: cloneBackupSaveRunResult(stored.save), err: stored.err}
+	}
+	return view
+}
+
 func waitBackupRun(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
