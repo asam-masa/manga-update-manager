@@ -490,3 +490,12 @@ func (a *App) runBackupSave(ctx context.Context, destination string, createdAt t
 ) (result backupSaveRunResult, err error) {
 	return a.runBackupSaveObserved(ctx, destination, createdAt, appVersion, createWork, createOutput, storage.DatabaseCopyCoverWorks, nil)
 }
+
+func (a *App) runBackupSaveObserved(ctx context.Context, destination string, createdAt time.Time, appVersion string,
+	createWork func(context.Context, string) (application.BackupDatabaseWork, error),
+	createOutput func(context.Context, string) (backupSaveFile, error),
+	loadDetails func(context.Context, string, []string) ([]storage.CopyCoverWork, error),
+	report application.BackupProgress,
+) (result backupSaveRunResult, err error) {
+	return a.runBackupSaveWithDatabase(ctx, destination, createdAt, appVersion, createWork, createOutput, loadDetails, report, a.runBackupDatabaseFinalized)
+}
